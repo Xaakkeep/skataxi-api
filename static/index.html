@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/style.css" />
+  <meta name="color-scheme" content="dark light" />
+  <title>SKA Taxi — Развозка</title>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <span id="wsDot" class="ws-dot"></span>
+      <div style="display:flex; flex-direction:column; align-items:center; line-height:1.15;">
+        <span>🚐 SKA Taxi</span>
+        <span id="appVersion" style="font-size:11px; font-weight:500; color:var(--muted);">загрузка версии...</span>
+      </div>
+      <button class="pill-btn" onclick="openModal('rulesModal')">📖 Правила</button>
+      <button class="pill-btn" onclick="openModal('apkModal')">📲 Android APK</button>
+    </div>
+    <div class="controls">
+      <button class="pill-btn" onclick="openNameModal()">👤 <span id="userNameLabel">Указать фамилию</span> ✎</button>
+      <button id="employeesAdminBtn" class="pill-btn super" style="display:none;" onclick="openEmployeesModal()">👥 Сотрудники (PIN)</button>
+      <button id="manualBookBtn" class="pill-btn" style="display:none; border-color:#3b82f6; color:#93c5fd;" onclick="openManualBookModal()">➕ Вписать сотрудника</button>
+      <button id="superAdminBtn" class="pill-btn super" style="display:none;" onclick="openStaffModal()">⚙️ Водители и Ресепшен</button>
+      <button id="adminToggleBtn" class="pill-btn" onclick="toggleAdminMode()">🔑 Вход по PIN</button>
+      <button id="themeToggleBtn" class="pill-btn" onclick="toggleTheme()" title="Сменить тему">☀️</button>
+    </div>
+  </div>
+</header>
+
+<div id="errBox" class="err-box"></div>
+<div id="dateBar" class="date-bar"></div>
+
+<div class="mobile-tabs">
+  <button id="tabMorning" class="tab-btn active" onclick="switchMobileTab('morning')">☀️ Утро (На работу)</button>
+  <button id="tabEvening" class="tab-btn" onclick="switchMobileTab('evening')">🌙 Вечер (С работы)</button>
+</div>
+
+<main>
+  <section id="colMorning" class="period-col">
+    <div class="section-title">☀️ Утро — На работу</div>
+    <div id="morningContainer">Загрузка расписания...</div>
+  </section>
+  <section id="colEvening" class="period-col" style="display:none;">
+    <div class="section-title">🌙 Вечер — С работы</div>
+    <div id="eveningContainer">Загрузка расписания...</div>
+  </section>
+</main>
+
+<div id="nameModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>Вход для сотрудника</h3>
+    <p>Укажите вашу Фамилию и персональный PIN-код (если входите впервые — он закрепится за вами).</p>
+    <input id="nameInput" type="text" placeholder="Фамилия" />
+    <input id="empPinInput" type="password" inputmode="numeric" placeholder="Персональный PIN (от 4 цифр)" />
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('nameModal')">Отмена</button>
+      <button class="book-btn" onclick="saveUserName()">Войти</button>
+    </div>
+  </div>
+</div>
+
+<div id="pinModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>Вход для водителей и ресепшена</h3>
+    <p>Введите персональный PIN-код или мастер-PIN администратора.</p>
+    <input id="pinInput" type="password" inputmode="numeric" placeholder="••••" />
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('pinModal')">Отмена</button>
+      <button class="book-btn" onclick="verifyPin()">Войти</button>
+    </div>
+  </div>
+</div>
+
+<div id="staffModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>⚙️ Водители и Ресепшен</h3>
+    <p>Создание и редактирование учётных записей и PIN-кодов доступа.</p>
+    <select id="staffRoleSelect" onchange="toggleCarFields()">
+      <option value="driver">🚗 Водитель</option>
+      <option value="reception">🛎 Ресепшен</option>
+    </select>
+    <input id="staffNameInput" type="text" placeholder="Имя (например: Михаил или Мария)" />
+    <div id="carFields">
+      <input id="staffCarInput" type="text" placeholder="Автомобиль (например: Solaris)" />
+      <input id="staffPlateInput" type="text" placeholder="Госномер (например: Е773СА198)" />
+    </div>
+    <input id="staffPinInput" type="text" inputmode="numeric" placeholder="PIN-код (например: 1111)" />
+    <div class="modal-actions">
+      <button id="cancelEditStaffBtn" class="pill-btn" style="display:none;" onclick="resetStaffForm()">Отмена</button>
+      <button id="saveStaffBtn" class="book-btn" onclick="saveStaff()">+ Добавить</button>
+    </div>
+    <div id="staffListContainer" class="staff-list"></div>
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('staffModal')">Закрыть</button>
+    </div>
+  </div>
+</div>
+<div id="manualBookModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>➕ Вписать сотрудника (Ресепшен)</h3>
+    <p>Добавление пассажира в любой рейс (в том числе после 17:00).</p>
+    <input id="mbDateInput" type="date" onchange="loadSlotsForManualModal()" />
+    <select id="mbPeriodSelect" onchange="filterManualSlots()">
+      <option value="morning">☀️ Утро (На работу)</option>
+      <option value="evening">🌙 Вечер (С работы)</option>
+    </select>
+    <select id="mbSlotSelect"></select>
+    <input id="mbNameInput" type="text" placeholder="Фамилия" />
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('manualBookModal')">Отмена</button>
+      <button class="book-btn" onclick="submitManualBook()">Добавить в список</button>
+    </div>
+  </div>
+</div>
+<div id="employeesModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>👥 Сотрудники и их PIN-коды</h3>
+    <p>Просмотр, добавление и сброс PIN-кодов сотрудников.</p>
+    <input id="empAdminNameInput" type="text" placeholder="Сотрудник" />
+    <input id="empAdminPinInput" type="text" inputmode="numeric" placeholder="PIN-код" />
+    <div class="modal-actions">
+      <button id="cancelEditEmpBtn" class="pill-btn" style="display:none;" onclick="resetEmpForm()">Отмена</button>
+      <button id="saveEmpBtn" class="book-btn" onclick="saveEmployeeAdmin()">+ Добавить</button>
+    </div>
+    <div id="empListContainer" class="staff-list"></div>
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('employeesModal')">Закрыть</button>
+    </div>
+  </div>
+</div>
+<div id="rulesModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>📖 Правила корпоративной развозки</h3>
+    <div style="font-size:13px; color:var(--text); line-height:1.55; display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+      <div>
+        <b>1. Первый вход:</b> укажите вашу Фамилию и придумайте персональный PIN-код (от 4 цифр) — он закрепится за вами для входа с любых устройств.
+      </div>
+      <div>
+        <b>2. Дедлайны записи и отмены:</b><br/>
+        • На вечерние выезды <b>18:30, 22:10, 23:00</b> — запись закрывается в <b>17:00</b>.<br/>
+        • На <b>завтрашнее утро (09:10–10:30)</b> — запись закрывается в <b>21:00</b>.<br/>
+        • После закрытия записаться или отменить поездку можно только через ресепшен.
+      </div>
+      <div>
+        <b>3. Лимит рейсов:</b> один сотрудник может записаться только на один утренний и один вечерний рейс в день. Если нужно выйти по пути (например, «до Горской»), нажмите на свою фамилию в списке и допишите уточнение.
+      </div>
+      <div>
+        <b>4. Штатные водители и Яндекс Такси:</b><br/>
+        • До 4 человек <b>на поездку</b> едет одна штатная машина (Михаил · Solaris <code>Е773СА198</code> или Павел · Белая Škoda <code>Н220СУ198</code>).<br/>
+        • При <b>5–8 пассажирах</b> подключается вторая штатная машина.<br/>
+        • При <b>9+ пассажирах</b> (или если один из водителей недоступен) ресепшен вызывает Яндекс Такси. Сотрудник с меткой <b>🚕 Ya.Go СМС</b> может сам вписать номер и марку подъезжающего такси из СМС.
+      </div>
+
+            <div>
+        <b>5. Время ожидания:</b> машина ждёт пассажиров ровно <b>3 минуты</b> после назначенного времени выезда, после чего отправляется по маршруту без опоздавших.
+      </div>
+      <div style="color:var(--muted); font-size:12px;">
+        💡 <b>Для iPhone:</b> откройте сайт в Safari → нажмите «Поделиться» → «На экран „Домой“».
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="book-btn" onclick="closeModal('rulesModal')">Понятно</button>
+    </div>
+  </div>
+</div>
+
+<div id="apkModal" class="modal-backdrop">
+  <div class="modal">
+    <h3>📲 Приложение SKA Taxi для Android</h3>
+    <p>Нативный Android-клиент с уведомлениями «Водитель на месте» и звонком водителю в один клик сейчас в финальной сборке.</p>
+    <p style="color:var(--amber);">Пока можно пользоваться этой веб-версией — откройте сайт в Chrome и нажмите «Добавить на главный экран».</p>
+    <div class="modal-actions">
+      <button class="pill-btn" onclick="closeModal('apkModal')">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<footer style="max-width:1200px; margin:28px auto 0; padding:18px 16px 0; border-top:1px solid var(--border); text-align:center; font-size:12px; color:var(--muted);">
+  <div style="margin-bottom:10px;">
+    Разработано с душой для «Скандинавии» · Автор проекта: <b>Александр Гриб</b> (IT-служба) 🚐
+  </div>
+  <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:8px;">
+    <!-- Телефон -->
+    <a href="tel:+79697068322" style="display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; background:var(--card); border:1px solid var(--border); color:var(--text); text-decoration:none; font-weight:600;">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+      +7 (969) 706-83-22
+    </a>
+
+    <!-- Telegram -->
+    <a href="https://t.me" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; background:var(--card); border:1px solid var(--border); color:#38bdf8; text-decoration:none; font-weight:600;">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+      Telegram
+    </a>
+
+    <!-- WhatsApp -->
+    <a href="https://wa.me" target="_blank" rel="noopener" style="display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; background:var(--card); border:1px solid var(--border); color:#22c55e; text-decoration:none; font-weight:600;">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.77-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.006c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86s.274.072.376-.043c.101-.116.433-.506.549-.68.116-.173.231-.145.39-.087s1.011.477 1.184.564.289.13.332.202c.045.072.045.419-.1.824zM12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm.029 19.865c-1.398 0-2.765-.353-3.987-1.023l-4.422 1.16 1.181-4.312a8.268 8.268 0 0 1-1.269-4.415c.002-4.568 3.719-8.284 8.288-8.284 2.215.001 4.296.863 5.861 2.429a8.234 8.234 0 0 1 2.427 5.861c-.002 4.569-3.719 8.284-8.079 8.584z"/></svg>
+      WhatsApp
+    </a>
+  </div>
+</footer>
+
+
+<script src="/app.js"></script>
+</body>
+</html>

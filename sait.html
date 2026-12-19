@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Мой первый сайт</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { line-height: 1.6; color: #333; background-color: #f9f9fb; }
+        header { background: #2563eb; color: #fff; padding: 1rem 5%; display: flex; justify-content: space-between; align-items: center; }
+        header h1 { font-size: 1.5rem; }
+        nav a { color: #fff; text-decoration: none; margin-left: 1.5rem; font-weight: 500; }
+        .hero { text-align: center; padding: 5rem 5%; background: #eff6ff; }
+        .hero h2 { font-size: 2.5rem; margin-bottom: 1rem; color: #1e3a8a; }
+        .hero p { font-size: 1.2rem; max-width: 600px; margin: 0 auto 2rem; color: #475569; }
+        .btn { display: inline-block; background: #2563eb; color: #fff; padding: 0.8rem 2rem; border-radius: 8px; text-decoration: none; font-weight: bold; border: none; cursor: pointer; transition: 0.3s; }
+        .btn:hover { background: #1d4ed8; }
+        .services { padding: 4rem 5%; max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 2rem; }
+        .card { background: #fff; padding: 2rem; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+        .card h3 { margin-bottom: 0.8rem; color: #1e3a8a; }
+        footer { text-align: center; padding: 2rem; background: #1e293b; color: #94a3b8; margin-top: 3rem; }
+    </style>
+</head>
+<body>
+
+    <header>
+        <h1>МойБренд</h1>
+        <nav>
+            <a href="#services">Услуги</a>
+            <a href="#contact">Контакты</a>
+        </nav>
+    </header>
+
+    <section class="hero">
+        <h2>Создаём решения для вашего бизнеса</h2>
+        <p>Короткое и понятное описание вашего главного предложения, которое цепляет внимание посетителя с первых секунд.</p>
+        <button class="btn" onclick="alert('Спасибо за интерес! Скоро здесь будет форма заявки.')">Оставить заявку</button>
+    </section>
+
+    <section id="services" class="services">
+        <div class="card">
+            <h3>Услуга 1</h3>
+            <p>Описание первой услуги или преимущества вашей компании. Чётко и по делу.</p>
+        </div>
+        <div class="card">
+            <h3>Услуга 2</h3>
+            <p>Описание второй услуги. Расскажите, какую проблему клиента вы решаете.</p>
+        </div>
+        <div class="card">
+            <h3>Услуга 3</h3>
+            <p>Описание третьей услуги. Добавьте цифры, сроки или гарантии качества.</p>
+        </div>
+    </section>
+
+    <footer id="contact">
+        <p>© 2026 МойБренд. Все права защищены. | Email: info@example.ru</p>
+    </footer>
+
+</body>
+</html>

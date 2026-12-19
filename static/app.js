@@ -1,0 +1,1131 @@
+const SHIFT_TITLES = {
+  morning_1: "Утро · Выезд (09:10 / 09:20)",
+  morning_2: "Утро · Выезд (10:20 / 10:30)",
+  evening_1830: "Вечер · Выезд 18:30",
+  evening_2210: "Вечер · Выезд 22:10",
+  evening_2300: "Вечер · Выезд 23:00"
+};
+
+function getDeviceToken() {
+  let t = localStorage.getItem("shuttle_device_token");
+  if (!t) {
+    t = (window.crypto && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
+          const r = Math.random() * 16 | 0;
+          return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+        });
+    localStorage.setItem("shuttle_device_token", t);
+  }
+  return t;
+}
+
+let state = {
+  employeeId: Number(localStorage.getItem("shuttle_employee_id")) || null,
+  userName: localStorage.getItem("shuttle_user_name") || "",
+  employeePin: localStorage.getItem("shuttle_employee_pin") || "",
+  deviceToken: getDeviceToken(),
+  adminPin: localStorage.getItem("shuttle_admin_pin") || "",
+  session: null,
+  drivers: [],
+  hasMorningBooking: false,
+  hasEveningBooking: false,
+  selectedDate: formatLocalDate(new Date()),
+  mobileTab: "morning"
+};
+
+function formatLocalDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function showError(msg) {
+  const box = document.getElementById("errBox");
+  box.style.display = "block";
+  box.textContent = msg;
+}
+
+async function init() {
+  initTheme();
+  renderDateBar();
+  if (!state.userName || !state.employeePin) {
+    openNameModal();
+  }
+  if (state.adminPin) {
+    await restoreSession(state.adminPin);
+  }
+  updateHeaderUI();
+  loadSchedule();
+  loadAppVersion();
+  connectWebSocket();
+}
+
+async function loadAppVersion() {
+  try {
+    const res = await fetch("/api/version");
+    if (res.ok) {
+      const data = await res.json();
+      const elVer = document.getElementById("appVersion");
+      if (elVer) elVer.textContent = data.version;
+    }
+  } catch (_) {}
+}
+
+
+async function restoreSession(pin) {
+  try {
+    const res = await fetch("/api/auth/verify-pin", {
+      method: "POST",
+      headers: { "X-Admin-Pin": pin }
+    });
+    if (res.ok) {
+      state.session = await res.json();
+    } else {
+      state.adminPin = "";
+      state.session = null;
+      localStorage.removeItem("shuttle_admin_pin");
+    }
+  } catch (_) {}
+}
+
+function updateHeaderUI() {
+  document.getElementById("userNameLabel").textContent = state.userName || "Войти (ФИО + PIN)";
+  const adminBtn = document.getElementById("adminToggleBtn");
+  const superBtn = document.getElementById("superAdminBtn");
+  const manualBtn = document.getElementById("manualBookBtn");
+  const empBtn = document.getElementById("employeesAdminBtn");
+
+  if (state.session) {
+    adminBtn.classList.add("active-admin");
+    adminBtn.textContent = "🔑 " + state.session.name + " (Выйти)";
+    const isAdminOrRec = state.session.role === "reception" || state.session.role === "superadmin";
+    superBtn.style.display = state.session.role === "superadmin" ? "inline-block" : "none";
+    manualBtn.style.display = isAdminOrRec ? "inline-block" : "none";
+    empBtn.style.display = isAdminOrRec ? "inline-block" : "none";
+  } else {
+    adminBtn.classList.remove("active-admin");
+    adminBtn.textContent = "🔑 Вход по PIN";
+    superBtn.style.display = "none";
+    manualBtn.style.display = "none";
+    empBtn.style.display = "none";
+  }
+}
+
+function getShiftLockInfo(shiftGroup) {
+  const now = new Date();
+  const todayStr = formatLocalDate(now);
+  const tom = new Date();
+  tom.setDate(tom.getDate() + 1);
+  const tomorrowStr = formatLocalDate(tom);
+
+  const hour = now.getHours();
+
+  if (state.selectedDate < todayStr) {
+    return { closed: true, reason: "🔒 Рейс прошёл" };
+  }
+
+  if (state.selectedDate === todayStr) {
+    if (shiftGroup.startsWith("evening_") && hour >= 17) {
+      return { closed: true, reason: "🔒 Закрыто с 17:00" };
+    }
+    if (shiftGroup.startsWith("morning_")) {
+      return { closed: true, reason: "🔒 Закрыто с 21:00 накануне" };
+    }
+  }
+
+  if (state.selectedDate === tomorrowStr && shiftGroup.startsWith("morning_") && hour >= 21) {
+    return { closed: true, reason: "🔒 Закрыто с 21:00" };
+  }
+
+  return { closed: false, reason: "" };
+}
+
+
+function renderDateBar() {
+  const bar = document.getElementById("dateBar");
+  bar.innerHTML = "";
+  const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+  for (let i = 0; i < 6; i++) {
+    const d = new Date();
+    const iso = formatLocalDate(d);
+    const ddmm = String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0");
+    const label = i === 0 ? "Сегодня " + ddmm : i === 1 ? "Завтра " + ddmm : days[d.getDay()] + " " + ddmm;
+    const btn = el("button", "date-chip" + (iso === state.selectedDate ? " active" : ""), label);
+    btn.onclick = function() {
+      state.selectedDate = iso;
+      renderDateBar();
+      loadSchedule();
+    };
+    bar.appendChild(btn);
+  }
+}
+
+function switchMobileTab(tab) {
+  state.mobileTab = tab;
+  document.getElementById("tabMorning").classList.toggle("active", tab === "morning");
+  document.getElementById("tabEvening").classList.toggle("active", tab === "evening");
+  document.getElementById("colMorning").style.display = tab === "morning" ? "block" : "none";
+  document.getElementById("colEvening").style.display = tab === "evening" ? "block" : "none";
+}
+
+async function loadSchedule() {
+  try {
+    const res = await fetch("/api/schedule?date=" + state.selectedDate);
+    if (!res.ok) {
+      showError("Ошибка API: HTTP " + res.status);
+      return;
+    }
+    document.getElementById("errBox").style.display = "none";
+    const data = await res.json();
+    state.drivers = data.drivers || [];
+
+    state.hasMorningBooking = false;
+    state.hasEveningBooking = false;
+    data.shifts.forEach(function(shift) {
+      shift.slots.forEach(function(slot) {
+        slot.bookings.forEach(function(b) {
+          if ((state.employeeId && b.employee_id === state.employeeId) || b.device_token === state.deviceToken) {
+            if (shift.period === "morning") state.hasMorningBooking = true;
+            if (shift.period === "evening") state.hasEveningBooking = true;
+          }
+        });
+      });
+    });
+
+    const morningEl = document.getElementById("morningContainer");
+    const eveningEl = document.getElementById("eveningContainer");
+    morningEl.innerHTML = "";
+    eveningEl.innerHTML = "";
+
+    data.shifts.forEach(function(shift) {
+      const card = buildShiftCard(shift);
+      if (shift.period === "morning") morningEl.appendChild(card);
+      else eveningEl.appendChild(card);
+    });
+  } catch (e) {
+    showError("Не удалось загрузить расписание: " + e.message);
+  }
+}
+
+
+function buildShiftCard(shift) {
+  const isStaff = Boolean(state.session);
+  const isReceptionOrAdmin = isStaff && (state.session.role === "reception" || state.session.role === "superadmin");
+  const lockInfo = getShiftLockInfo(shift.shift_group);
+  const isClosed = lockInfo.closed;
+  const alreadyBookedPeriod = shift.period === "morning"
+    ? state.hasMorningBooking
+    : state.hasEveningBooking;
+
+  const card = el("div", "shift-card");
+  const warn = shift.needs_extra_car;
+  const badgeText = warn
+    ? shift.total_passengers + " чел · Нужно " + shift.required_cars + " маш."
+    : shift.total_passengers + "/4 чел · 1 машина";
+
+  const header = el("div", "shift-header");
+  header.appendChild(el("span", "shift-name", SHIFT_TITLES[shift.shift_group] || shift.shift_group));
+  header.appendChild(el("span", "cap-badge" + (warn ? " warn" : ""), badgeText));
+  card.appendChild(header);
+
+  if (isStaff && !warn && shift.slots.length > 1) {
+    const shiftBar = el("div", "admin-bar");
+    shiftBar.style.marginTop = "0";
+    shiftBar.style.marginBottom = "12px";
+    shiftBar.style.paddingTop = "0";
+    shiftBar.style.borderTop = "none";
+
+    if (state.session.role === "driver") {
+      const assignedEverywhere = shift.slots.every(function(s) {
+        return s.vehicles.some(function(v) {
+          return v.driver_type === "driver" && v.title.startsWith(state.session.name + " ·");
+        });
+      });
+      if (!assignedEverywhere) {
+        const bothBtn = el("button", "mini-btn green", "⚡ Заберу оба направления (" + state.session.name + ")");
+        bothBtn.onclick = function() { assignShiftBoth(shift.slots, state.session.staff_id, ""); };
+        shiftBar.appendChild(bothBtn);
+      }
+    } else {
+      state.drivers.forEach(function(drv) {
+        const assignedEverywhere = shift.slots.every(function(s) {
+          return s.vehicles.some(function(v) {
+            return v.driver_type === "driver" && v.title.startsWith(drv.name + " ·");
+          });
+        });
+        if (!assignedEverywhere) {
+          const btn = el("button", "mini-btn", "⚡ " + drv.name + " (оба)");
+          btn.onclick = function() { assignShiftBoth(shift.slots, drv.id, ""); };
+          shiftBar.appendChild(btn);
+        }
+      });
+      const yBothBtn = el("button", "mini-btn", "⚡ Такси (оба)");
+      yBothBtn.onclick = function() { assignYandexBoth(shift.slots); };
+      shiftBar.appendChild(yBothBtn);
+    }
+
+    if (shiftBar.children.length > 0) {
+      card.appendChild(shiftBar);
+    }
+  }
+
+  shift.slots.forEach(function(slot) {
+    const box = el("div", "slot-box");
+
+    const head = el("div", "slot-head");
+    head.appendChild(el("span", "slot-time", slot.departure_time + " " + slot.direction));
+
+    if ((!alreadyBookedPeriod && !isClosed) || isReceptionOrAdmin) {
+      const addBtn = el("button", "book-btn", "+ Записаться");
+      addBtn.onclick = function() { bookSlot(slot.id); };
+      head.appendChild(addBtn);
+    } else if (isClosed && !isReceptionOrAdmin) {
+      const lockSpan = el("span", "edit-hint", lockInfo.reason);
+      head.appendChild(lockSpan);
+    }
+
+    box.appendChild(head);
+
+    const hasYandexCarInSlot = slot.vehicles.some(function(v) {
+      return v.driver_type === "yandex";
+    });
+
+    const list = el("ul", "passenger-list");
+    if (slot.bookings.length === 0) {
+      const empty = el("li", "", "Пока никого");
+      empty.style.color = "var(--muted)";
+      empty.style.fontSize = "13px";
+      list.appendChild(empty);
+    } else {
+      slot.bookings.forEach(function(b, idx) {
+        const isMine = (state.employeeId && b.employee_id === state.employeeId) || (b.device_token === state.deviceToken);
+        const canEditThis = isStaff || (isMine && !isClosed);
+        const li = el("li", "passenger-item" + (isMine ? " mine" : ""));
+
+        const textWrap = el("span");
+        textWrap.appendChild(document.createTextNode((idx + 1) + ". "));
+        textWrap.appendChild(el("b", "", b.display_text));
+
+        if (b.booked_at) {
+          textWrap.appendChild(el("span", "edit-hint", " · " + b.booked_at));
+        }
+
+        const isMyYandexSmsInSlot = slot.bookings.some(function(bk) {
+          const mine = (state.employeeId && bk.employee_id === state.employeeId) || (bk.device_token === state.deviceToken);
+          return mine && bk.has_yandex_sms;
+        });
+
+        if (b.has_yandex_sms) {
+          textWrap.appendChild(el("span", "yago-badge", "🚕 Ya.Go СМС"));
+
+          if (!hasYandexCarInSlot) {
+            const warnNote = el(
+              "div",
+              "",
+              isStaff
+                ? "⚠️ Укажите номер машины Яндекс Такси в слоте"
+                : "🚕 Такси оформлено на ваш номер — впишите авто из СМС"
+            );
+            warnNote.style.color = "var(--amber)";
+            warnNote.style.fontSize = "12px";
+            warnNote.style.marginTop = "4px";
+            textWrap.appendChild(warnNote);
+
+            if (isMine && !isStaff) {
+              const addTaxiBtn = el("button", "mini-btn yago", "+ Вписать номер такси");
+              addTaxiBtn.style.marginTop = "6px";
+              addTaxiBtn.onclick = function(e) {
+                e.stopPropagation();
+                assignYandex(slot.id);
+              };
+              textWrap.appendChild(addTaxiBtn);
+            }
+          }
+        }
+
+        if (canEditThis) {
+          textWrap.appendChild(el("span", "edit-hint", " (правка)"));
+          textWrap.style.cursor = "pointer";
+          textWrap.onclick = function() { editBooking(b.id, b.display_text); };
+        }
+        li.appendChild(textWrap);
+
+        const rightActions = el("div");
+        rightActions.style.display = "flex";
+        rightActions.style.alignItems = "center";
+        rightActions.style.gap = "8px";
+
+        if (isReceptionOrAdmin) {
+          const smsBtn = el("button", "mini-btn" + (b.has_yandex_sms ? " yago" : ""), "Ya.Go");
+          smsBtn.title = "Отметить получателя СМС Яндекс Такси";
+          smsBtn.onclick = function() { toggleYandexSms(b.id); };
+          rightActions.appendChild(smsBtn);
+        }
+
+        if (canEditThis) {
+          const del = el("button", "del-btn", "✕");
+          del.onclick = function() { deleteBooking(b.id); };
+          rightActions.appendChild(del);
+        }
+
+        if (rightActions.children.length > 0) {
+          li.appendChild(rightActions);
+        }
+        list.appendChild(li);
+      });
+    }
+    box.appendChild(list);
+
+    if (slot.vehicles.length > 0) {
+      const vWrap = el("div", "vehicles-wrap");
+      slot.vehicles.forEach(function(v) {
+        const arrived = v.status === "arrived";
+        const vEl = el("div", "vehicle-tag" + (arrived ? " arrived" : ""));
+
+        const left = el("div");
+        left.appendChild(el("b", "", "🚗 " + v.title));
+        if (v.details) {
+          const det = el("div", "", v.details);
+          det.style.color = "var(--muted)";
+          det.style.fontSize = "12px";
+          left.appendChild(det);
+        }
+        if (v.parking_note) {
+          const note = el("div", "", "📍 " + v.parking_note);
+          note.style.color = "var(--green)";
+          note.style.fontSize = "12px";
+          left.appendChild(note);
+        }
+        const waitNote = el("div", "", "⏱ Ожидание 3 мин. после времени выезда");
+        waitNote.style.color = "var(--amber)";
+        waitNote.style.fontSize = "11.5px";
+        waitNote.style.marginTop = "2px";
+        left.appendChild(waitNote);
+        vEl.appendChild(left);
+
+        const right = el("div");
+        right.style.display = "flex";
+        right.style.alignItems = "center";
+        right.style.gap = "6px";
+        right.appendChild(el("span", "status-pill" + (arrived ? " arrived" : ""), arrived ? "📍 НА МЕСТЕ" : "Назначен"));
+
+        const canManageThisVehicle = isStaff && (
+          state.session.role !== "driver" ||
+          (v.driver_type === "driver" && v.title.startsWith(state.session.name + " ·"))
+        );
+
+        if (canManageThisVehicle || (v.driver_type === "yandex" && isMyYandexSmsInSlot)) {
+          if (v.driver_type === "yandex") {
+            const editVehBtn = el("button", "mini-btn", "✎");
+            editVehBtn.title = "Изменить данные такси";
+            editVehBtn.onclick = function() { editVehicleDetails(v.id, v.details); };
+            right.appendChild(editVehBtn);
+          }
+          if (canManageThisVehicle) {
+            if (!arrived) {
+              const arrBtn = el("button", "mini-btn green", "На месте");
+              arrBtn.onclick = function() { markArrived(v.id); };
+              right.appendChild(arrBtn);
+            }
+            const rmBtn = el("button", "mini-btn red", "✕");
+            rmBtn.onclick = function() { removeVehicle(v.id); };
+            right.appendChild(rmBtn);
+          }
+        }
+
+        vEl.appendChild(right);
+        vWrap.appendChild(vEl);
+      });
+      box.appendChild(vWrap);
+    }
+
+    if (isStaff) {
+      const adminBar = el("div", "admin-bar");
+      if (state.session.role === "driver") {
+        const alreadyMe = slot.vehicles.some(function(v) {
+          return v.driver_type === "driver" && v.title.startsWith(state.session.name + " ·");
+        });
+        if (!alreadyMe) {
+          const selfBtn = el("button", "mini-btn green", "+ Заберу сам (" + state.session.name + ")");
+          selfBtn.onclick = function() { assignVehicle(slot.id, state.session.staff_id, ""); };
+          adminBar.appendChild(selfBtn);
+        }
+      } else {
+        state.drivers.forEach(function(drv) {
+          const alreadyDrv = slot.vehicles.some(function(v) {
+            return v.driver_type === "driver" && v.title.startsWith(drv.name + " ·");
+          });
+          if (!alreadyDrv) {
+            const btnLabel = "+ " + drv.name + (drv.car_model ? " (" + drv.car_model + ")" : "");
+            const drvBtn = el("button", "mini-btn", btnLabel);
+            drvBtn.onclick = function() { assignVehicle(slot.id, drv.id, ""); };
+            adminBar.appendChild(drvBtn);
+          }
+        });
+        const yBtn = el("button", "mini-btn", "+ Яндекс Такси");
+        yBtn.onclick = function() { assignYandex(slot.id); };
+        adminBar.appendChild(yBtn);
+      }
+      if (adminBar.children.length > 0) {
+        box.appendChild(adminBar);
+      }
+    }
+
+    card.appendChild(box);
+  });
+
+  return card;
+}
+
+async function bookSlot(slotId) {
+  const isReceptionOrAdmin = state.session && (state.session.role === "reception" || state.session.role === "superadmin");
+  let nameToBook = state.userName;
+
+  if (isReceptionOrAdmin) {
+    const entered = prompt("Введите фамилию сотрудника для записи (или оставьте свою):", state.userName);
+    if (entered === null || !entered.trim()) return;
+    nameToBook = entered.trim();
+  } else if (!nameToBook || !state.employeePin) {
+    openNameModal();
+    return;
+  }
+
+  const res = await fetch("/api/bookings", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Admin-Pin": state.adminPin
+    },
+    body: JSON.stringify({
+      slot_id: slotId,
+      display_text: nameToBook,
+      device_token: state.deviceToken,
+      employee_id: state.employeeId,
+      employee_pin: state.employeePin
+    })
+  });
+
+  if (res.status === 423) {
+    alert("Запись на этот рейс уже закрыта (на вечер 18:30, 22:10, 23:00 — до 17:00, на завтрашнее утро — до 21:00). Обратитесь на ресепшен.");
+  } else if (res.status === 409) {
+    alert("Вы уже записаны на другой рейс в это время суток. Сначала отмените текущую запись (✕).");
+  }
+
+  loadSchedule();
+}
+
+async function editBooking(id, currentText) {
+  const next = prompt("Изменить запись (например, дописать «до Горской»):", currentText);
+  if (!next || next.trim() === currentText) return;
+  await fetch("/api/bookings/" + id, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({
+      display_text: next.trim(),
+      device_token: state.deviceToken,
+      employee_id: state.employeeId,
+      employee_pin: state.employeePin
+    })
+  });
+  loadSchedule();
+}
+
+async function deleteBooking(id) {
+  await fetch("/api/bookings/" + id, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({
+      device_token: state.deviceToken,
+      employee_id: state.employeeId,
+      employee_pin: state.employeePin
+    })
+  });
+  loadSchedule();
+}
+
+async function assignVehicle(slotId, driverId, customDetails) {
+  await fetch("/api/admin/vehicles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({
+      slot_id: slotId,
+      driver_id: driverId,
+      custom_details: customDetails || "",
+      employee_id: state.employeeId,
+      employee_pin: state.employeePin,
+      device_token: state.deviceToken
+    })
+  });
+  loadSchedule();
+}
+
+async function assignShiftBoth(slots, driverId, customDetails) {
+  for (let i = 0; i < slots.length; i++) {
+    await fetch("/api/admin/vehicles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+      body: JSON.stringify({
+        slot_id: slots[i].id,
+        driver_id: driverId,
+        custom_details: customDetails || ""
+      })
+    });
+  }
+  loadSchedule();
+}
+
+function assignYandexBoth(slots) {
+  const info = prompt("Введите номер машины (на оба направления):", "");
+  if (info === null) return;
+  assignShiftBoth(slots, null, info.trim());
+}
+
+
+function assignYandex(slotId) {
+  const info = prompt("Введите номер машины Яндекс Такси:", "");
+  if (info === null) return;
+  assignVehicle(slotId, null, info.trim());
+}
+
+async function markArrived(vehicleId) {
+  const note = prompt("Уточнение по парковке (необязательно):", "На остановке");
+  if (note === null) return;
+  await fetch("/api/admin/vehicles/" + vehicleId, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({ status: "arrived", parking_note: note.trim() })
+  });
+  loadSchedule();
+}
+
+async function removeVehicle(vehicleId) {
+  await fetch("/api/admin/vehicles/" + vehicleId, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin }
+  });
+  loadSchedule();
+}
+
+function openNameModal() {
+  document.getElementById("nameInput").value = state.userName;
+  document.getElementById("empPinInput").value = state.employeePin;
+  document.getElementById("nameModal").classList.add("open");
+}
+
+async function saveUserName() {
+  const fullName = document.getElementById("nameInput").value.trim();
+  const pinCode = document.getElementById("empPinInput").value.trim();
+  if (!fullName || !pinCode) {
+    alert("Укажите ФИО и PIN-код");
+    return;
+  }
+
+  const res = await fetch("/api/employee/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ full_name: fullName, pin_code: pinCode })
+  });
+
+  if (res.status === 401) {
+    alert("Эта фамилия уже зарегистрирована с другим PIN-кодом. Если забыли PIN — обратитесь на ресепшен.");
+    return;
+  }
+  if (!res.ok) {
+    alert("Ошибка входа: HTTP " + res.status);
+    return;
+  }
+
+  const data = await res.json();
+  state.employeeId = data.id;
+  state.userName = data.full_name;
+  state.employeePin = data.pin_code;
+
+  localStorage.setItem("shuttle_employee_id", String(data.id));
+  localStorage.setItem("shuttle_user_name", data.full_name);
+  localStorage.setItem("shuttle_employee_pin", data.pin_code);
+
+  updateHeaderUI();
+  closeModal("nameModal");
+  loadSchedule();
+}
+
+function toggleAdminMode() {
+  if (state.session) {
+    state.session = null;
+    state.adminPin = "";
+    localStorage.removeItem("shuttle_admin_pin");
+    updateHeaderUI();
+    loadSchedule();
+  } else {
+    document.getElementById("pinInput").value = "";
+    document.getElementById("pinModal").classList.add("open");
+  }
+}
+
+async function verifyPin() {
+  const pin = document.getElementById("pinInput").value.trim();
+  const res = await fetch("/api/auth/verify-pin", {
+    method: "POST",
+    headers: { "X-Admin-Pin": pin }
+  });
+  if (res.ok) {
+    state.adminPin = pin;
+    state.session = await res.json();
+    localStorage.setItem("shuttle_admin_pin", pin);
+    closeModal("pinModal");
+    updateHeaderUI();
+    loadSchedule();
+  } else {
+    alert("Неверный PIN-код");
+  }
+}
+
+let editingStaffId = null;
+
+function toggleCarFields() {
+  const role = document.getElementById("staffRoleSelect").value;
+  document.getElementById("carFields").style.display = role === "driver" ? "block" : "none";
+}
+
+function resetStaffForm() {
+  editingStaffId = null;
+  document.getElementById("staffRoleSelect").value = "driver";
+  document.getElementById("staffNameInput").value = "";
+  document.getElementById("staffCarInput").value = "";
+  document.getElementById("staffPlateInput").value = "";
+  document.getElementById("staffPinInput").value = "";
+  document.getElementById("saveStaffBtn").textContent = "+ Добавить";
+  document.getElementById("cancelEditStaffBtn").style.display = "none";
+  toggleCarFields();
+}
+
+async function openStaffModal() {
+  resetStaffForm();
+  document.getElementById("staffModal").classList.add("open");
+  await loadStaffList();
+}
+
+function startEditStaff(item) {
+  editingStaffId = item.id;
+  document.getElementById("staffRoleSelect").value = item.role;
+  document.getElementById("staffNameInput").value = item.name;
+  document.getElementById("staffCarInput").value = item.car_model || "";
+  document.getElementById("staffPlateInput").value = item.plate_number || "";
+  document.getElementById("staffPinInput").value = item.pin_code;
+  document.getElementById("saveStaffBtn").textContent = "💾 Сохранить изменения";
+  document.getElementById("cancelEditStaffBtn").style.display = "inline-block";
+  toggleCarFields();
+}
+
+async function loadStaffList() {
+  const res = await fetch("/api/superadmin/staff", {
+    headers: { "X-Admin-Pin": state.adminPin }
+  });
+  if (!res.ok) return;
+  const list = await res.json();
+  const box = document.getElementById("staffListContainer");
+  box.innerHTML = "";
+  list.forEach(function(item) {
+    const row = el("div", "staff-row");
+    const info = el("div");
+    const roleIcon = item.role === "driver" ? "🚗" : "🛎";
+    const carText = item.car_model ? " · " + item.car_model + " " + item.plate_number : "";
+    info.appendChild(el("b", "", roleIcon + " " + item.name + carText));
+    const pinSub = el("div", "", "PIN: " + item.pin_code);
+    pinSub.style.color = "var(--amber)";
+    pinSub.style.fontSize = "12px";
+    info.appendChild(pinSub);
+    row.appendChild(info);
+
+    const actions = el("div");
+    actions.style.display = "flex";
+    actions.style.gap = "6px";
+
+    const editBtn = el("button", "mini-btn", "✎");
+    editBtn.title = "Изменить";
+    editBtn.onclick = function() { startEditStaff(item); };
+    actions.appendChild(editBtn);
+
+    const del = el("button", "mini-btn red", "✕");
+    del.title = "Удалить";
+    del.onclick = async function() {
+      if (!confirm("Удалить " + item.name + "?")) return;
+      await fetch("/api/superadmin/staff/" + item.id, {
+        method: "DELETE",
+        headers: { "X-Admin-Pin": state.adminPin }
+      });
+      if (editingStaffId === item.id) resetStaffForm();
+      await loadStaffList();
+      await loadSchedule();
+    };
+    actions.appendChild(del);
+
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
+}
+
+async function saveStaff() {
+  const role = document.getElementById("staffRoleSelect").value;
+  const name = document.getElementById("staffNameInput").value.trim();
+  const car_model = document.getElementById("staffCarInput").value.trim();
+  const plate_number = document.getElementById("staffPlateInput").value.trim();
+  const pin_code = document.getElementById("staffPinInput").value.trim();
+
+  if (!name || !pin_code) {
+    alert("Укажите имя и PIN-код");
+    return;
+  }
+
+  const url = editingStaffId
+    ? "/api/superadmin/staff/" + editingStaffId
+    : "/api/superadmin/staff";
+  const method = editingStaffId ? "PATCH" : "POST";
+
+  const res = await fetch(url, {
+    method: method,
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({ role, name, car_model, plate_number, pin_code })
+  });
+
+  if (res.status === 409) {
+    alert("Такой PIN-код уже используется, задайте другой");
+    return;
+  }
+  if (!res.ok) {
+    alert("Ошибка сохранения (проверьте, что PIN не совпадает с мастер-PIN)");
+    return;
+  }
+
+  resetStaffForm();
+  await loadStaffList();
+  await loadSchedule();
+}
+
+async function editStaffItem(item) {
+  const name = prompt("Имя:", item.name);
+  if (name === null || !name.trim()) return;
+
+  let car_model = item.car_model;
+  let plate_number = item.plate_number;
+  if (item.role === "driver") {
+    const c = prompt("Автомобиль:", item.car_model);
+    if (c === null) return;
+    const p = prompt("Госномер:", item.plate_number);
+    if (p === null) return;
+    car_model = c.trim();
+    plate_number = p.trim();
+  }
+
+  const pin_code = prompt("PIN-код:", item.pin_code);
+  if (pin_code === null || !pin_code.trim()) return;
+
+  const res = await fetch("/api/superadmin/staff/" + item.id, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({
+      role: item.role,
+      name: name.trim(),
+      car_model,
+      plate_number,
+      pin_code: pin_code.trim()
+    })
+  });
+
+  if (res.status === 409) {
+    alert("Этот PIN уже занят другим сотрудником");
+    return;
+  }
+  if (!res.ok) {
+    alert("Не удалось сохранить изменения");
+    return;
+  }
+
+  await loadStaffList();
+  await loadSchedule();
+}
+
+
+async function addStaff() {
+  const role = document.getElementById("staffRoleSelect").value;
+  const name = document.getElementById("staffNameInput").value.trim();
+  const car_model = document.getElementById("staffCarInput").value.trim();
+  const plate_number = document.getElementById("staffPlateInput").value.trim();
+  const pin_code = document.getElementById("staffPinInput").value.trim();
+
+  if (!name || !pin_code) {
+    alert("Укажите имя и PIN-код");
+    return;
+  }
+
+  const res = await fetch("/api/superadmin/staff", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({ role, name, car_model, plate_number, pin_code })
+  });
+
+  if (res.status === 409) {
+    alert("Такой PIN-код уже используется, задайте другой");
+    return;
+  }
+  if (!res.ok) {
+    alert("Ошибка добавления (проверьте, что PIN не совпадает с мастер-PIN)");
+    return;
+  }
+
+  document.getElementById("staffNameInput").value = "";
+  document.getElementById("staffCarInput").value = "";
+  document.getElementById("staffPlateInput").value = "";
+  document.getElementById("staffPinInput").value = "";
+  await loadStaffList();
+  await loadSchedule();
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.remove("open");
+}
+function openModal(id) {
+  document.getElementById(id).classList.add("open");
+}
+
+
+function connectWebSocket() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(proto + "//" + location.host + "/ws");
+  const dot = document.getElementById("wsDot");
+  ws.onopen = function() { dot.classList.add("online"); };
+  ws.onmessage = function() { loadSchedule(); };
+  ws.onclose = function() {
+    dot.classList.remove("online");
+    setTimeout(connectWebSocket, 3000);
+  };
+}
+
+async function toggleYandexSms(bookingId) {
+  await fetch("/api/admin/bookings/" + bookingId + "/yandex-sms", {
+    method: "POST",
+    headers: { "X-Admin-Pin": state.adminPin }
+  });
+  loadSchedule();
+}
+
+async function editVehicleDetails(vehicleId, currentDetails) {
+  const next = prompt("Изменить данные Яндекс Такси (марка, номер, телефон):", currentDetails);
+  if (next === null) return;
+  try {
+    const res = await fetch("/api/admin/vehicles/" + vehicleId + "/details", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+      body: JSON.stringify({
+        details: next.trim(),
+        employee_id: state.employeeId,
+        employee_pin: state.employeePin,
+        device_token: state.deviceToken
+      })
+    });
+    if (!res.ok) {
+      alert("Ошибка редактирования такси: HTTP " + res.status);
+      return;
+    }
+    loadSchedule();
+  } catch (e) {
+    alert("Ошибка сети: " + e.message);
+  }
+}
+
+
+let manualModalShifts = [];
+
+async function openManualBookModal() {
+  document.getElementById("mbDateInput").value = state.selectedDate;
+  document.getElementById("mbNameInput").value = "";
+  document.getElementById("manualBookModal").classList.add("open");
+  await loadSlotsForManualModal();
+}
+
+async function loadSlotsForManualModal() {
+  const d = document.getElementById("mbDateInput").value;
+  if (!d) return;
+  const res = await fetch("/api/schedule?date=" + d);
+  if (!res.ok) return;
+  const data = await res.json();
+  manualModalShifts = data.shifts || [];
+  filterManualSlots();
+}
+
+function filterManualSlots() {
+  const period = document.getElementById("mbPeriodSelect").value;
+  const sel = document.getElementById("mbSlotSelect");
+  sel.innerHTML = "";
+  manualModalShifts.forEach(function(sh) {
+    if (sh.period !== period) return;
+    sh.slots.forEach(function(sl) {
+      const opt = document.createElement("option");
+      opt.value = sl.id;
+      opt.textContent = sl.departure_time + " " + sl.direction + " (" + sl.bookings.length + " чел.)";
+      sel.appendChild(opt);
+    });
+  });
+}
+
+async function submitManualBook() {
+  const slotId = parseInt(document.getElementById("mbSlotSelect").value, 10);
+  const name = document.getElementById("mbNameInput").value.trim();
+  const chosenDate = document.getElementById("mbDateInput").value;
+  if (!slotId || !name) {
+    alert("Выберите рейс и введите фамилию");
+    return;
+  }
+  const res = await fetch("/api/bookings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({
+      slot_id: slotId,
+      display_text: name,
+      device_token: state.deviceToken
+    })
+  });
+  if (!res.ok) {
+    alert("Ошибка добавления: HTTP " + res.status);
+    return;
+  }
+  closeModal("manualBookModal");
+  if (chosenDate) {
+    state.selectedDate = chosenDate;
+    renderDateBar();
+  }
+  loadSchedule();
+}
+
+let editingEmpId = null;
+
+function resetEmpForm() {
+  editingEmpId = null;
+  document.getElementById("empAdminNameInput").value = "";
+  document.getElementById("empAdminPinInput").value = "";
+  document.getElementById("saveEmpBtn").textContent = "+ Добавить";
+  document.getElementById("cancelEditEmpBtn").style.display = "none";
+}
+
+async function openEmployeesModal() {
+  resetEmpForm();
+  document.getElementById("employeesModal").classList.add("open");
+  await loadEmployeesList();
+}
+
+function startEditEmp(item) {
+  editingEmpId = item.id;
+  document.getElementById("empAdminNameInput").value = item.full_name;
+  document.getElementById("empAdminPinInput").value = item.pin_code;
+  document.getElementById("saveEmpBtn").textContent = "💾 Сохранить";
+  document.getElementById("cancelEditEmpBtn").style.display = "inline-block";
+}
+
+async function loadEmployeesList() {
+  const res = await fetch("/api/superadmin/employees", {
+    headers: { "X-Admin-Pin": state.adminPin }
+  });
+  if (!res.ok) return;
+  const list = await res.json();
+  const box = document.getElementById("empListContainer");
+  box.innerHTML = "";
+  list.forEach(function(item) {
+    const row = el("div", "staff-row");
+    const info = el("div");
+    info.appendChild(el("b", "", "👤 " + item.full_name));
+    const pinSub = el("div", "", "PIN: " + item.pin_code);
+    pinSub.style.color = "var(--amber)";
+    pinSub.style.fontSize = "12px";
+    info.appendChild(pinSub);
+    row.appendChild(info);
+
+    const actions = el("div");
+    actions.style.display = "flex";
+    actions.style.gap = "6px";
+
+    const editBtn = el("button", "mini-btn", "✎");
+    editBtn.onclick = function() { startEditEmp(item); };
+    actions.appendChild(editBtn);
+
+    const del = el("button", "mini-btn red", "✕");
+    del.onclick = async function() {
+      if (!confirm("Удалить сотрудника " + item.full_name + "?")) return;
+      await fetch("/api/superadmin/employees/" + item.id, {
+        method: "DELETE",
+        headers: { "X-Admin-Pin": state.adminPin }
+      });
+      if (editingEmpId === item.id) resetEmpForm();
+      await loadEmployeesList();
+    };
+    actions.appendChild(del);
+
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
+}
+
+async function saveEmployeeAdmin() {
+  const full_name = document.getElementById("empAdminNameInput").value.trim();
+  const pin_code = document.getElementById("empAdminPinInput").value.trim();
+  if (!full_name || !pin_code) {
+    alert("Укажите ФИО и PIN-код");
+    return;
+  }
+
+  const url = editingEmpId
+    ? "/api/superadmin/employees/" + editingEmpId
+    : "/api/superadmin/employees";
+  const method = editingEmpId ? "PATCH" : "POST";
+
+  const res = await fetch(url, {
+    method: method,
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({ full_name, pin_code })
+  });
+
+  if (res.status === 409) {
+    alert("Сотрудник с таким ФИО уже есть в базе");
+    return;
+  }
+  if (!res.ok) {
+    alert("Ошибка сохранения сотрудника");
+    return;
+  }
+
+  resetEmpForm();
+  await loadEmployeesList();
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  const btn = document.getElementById("themeToggleBtn");
+  if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
+}
+
+function initTheme() {
+  const saved = localStorage.getItem("shuttle_theme");
+  if (saved) {
+    applyTheme(saved);
+  } else {
+    const prefersLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+    applyTheme(prefersLight ? "light" : "dark");
+  }
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute("data-theme") || "dark";
+  const next = current === "light" ? "dark" : "light";
+  localStorage.setItem("shuttle_theme", next);
+  applyTheme(next);
+}
+
+init();
