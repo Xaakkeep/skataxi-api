@@ -30,6 +30,7 @@ let state = {
   drivers: [],
   hasMorningBooking: false,
   hasEveningBooking: false,
+  schedule: null,
   selectedDate: formatLocalDate(new Date()),
   mobileTab: "morning"
 };
@@ -39,6 +40,10 @@ function formatLocalDate(d) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function authHeaders() {
+  return state.adminPin ? { "X-Admin-Pin": state.adminPin } : {};
 }
 
 function el(tag, className, text) {
@@ -103,6 +108,7 @@ function updateHeaderUI() {
   const superBtn = document.getElementById("superAdminBtn");
   const manualBtn = document.getElementById("manualBookBtn");
   const empBtn = document.getElementById("employeesAdminBtn");
+  const role = state.session ? state.session.role : "";
   const logsBtn = document.getElementById("logsBtn");
   if (logsBtn) logsBtn.style.display = (role === "superadmin" || role === "reception") ? "inline-block" : "none";
 
@@ -159,6 +165,7 @@ function renderDateBar() {
   const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
   for (let i = 0; i < 6; i++) {
     const d = new Date();
+    d.setDate(d.getDate() + i);
     const iso = formatLocalDate(d);
     const ddmm = String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0");
     const label = i === 0 ? "Сегодня " + ddmm : i === 1 ? "Завтра " + ddmm : days[d.getDay()] + " " + ddmm;
@@ -171,6 +178,7 @@ function renderDateBar() {
     bar.appendChild(btn);
   }
 }
+
 
 function switchMobileTab(tab) {
   state.mobileTab = tab;
@@ -222,6 +230,7 @@ async function loadSchedule() {
 
 function buildShiftCard(shift) {
   const isStaff = Boolean(state.session);
+  const role = state.session ? state.session.role : "";
   const isReceptionOrAdmin = isStaff && (state.session.role === "reception" || state.session.role === "superadmin");
   const lockInfo = getShiftLockInfo(shift.shift_group);
   const isClosed = lockInfo.closed;
@@ -240,7 +249,7 @@ function buildShiftCard(shift) {
   header.appendChild(el("span", "cap-badge" + (warn ? " warn" : ""), badgeText));
   card.appendChild(header);
 
-  const reqs = (state.schedule.yago_requests || []).filter(r => r.shift_group === shift.shift_group);
+  const reqs = ((state.schedule && state.schedule.yago_requests) || []).filter(r => r.shift_group === shift.shift_group);
   reqs.forEach(req => {
     const alertBox = el("div", "");
     alertBox.style.cssText = "background:rgba(245,158,11,0.16); border:1px solid var(--amber); border-radius:10px; padding:8px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px;";
