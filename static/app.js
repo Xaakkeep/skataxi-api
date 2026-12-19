@@ -103,6 +103,9 @@ function updateHeaderUI() {
   const superBtn = document.getElementById("superAdminBtn");
   const manualBtn = document.getElementById("manualBookBtn");
   const empBtn = document.getElementById("employeesAdminBtn");
+  const logsBtn = document.getElementById("logsBtn");
+  if (logsBtn) logsBtn.style.display = (role === "superadmin" || role === "reception") ? "inline-block" : "none";
+
 
   if (state.session) {
     adminBtn.classList.add("active-admin");
@@ -237,6 +240,28 @@ function buildShiftCard(shift) {
   header.appendChild(el("span", "cap-badge" + (warn ? " warn" : ""), badgeText));
   card.appendChild(header);
 
+  const reqs = (state.schedule.yago_requests || []).filter(r => r.shift_group === shift.shift_group);
+  reqs.forEach(req => {
+    const alertBox = el("div", "");
+    alertBox.style.cssText = "background:rgba(245,158,11,0.16); border:1px solid var(--amber); border-radius:10px; padding:8px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px;";
+    alertBox.innerHTML = `<span>🚕 <b>${req.requested_by}</b> (${req.created_at_fmt}) запросил <b>${req.cars_needed} маш. Ya.Go</b>${req.note ? ": " + req.note : ""}</span>`;
+    if (role === "reception" || role === "superadmin") {
+      const okBtn = el("button", "mini-btn green", "✓ Заказано");
+      okBtn.onclick = () => resolveYagoRequest(req.id);
+      alertBox.appendChild(okBtn);
+    }
+    card.appendChild(alertBox);
+  });
+
+  if (role === "driver") {
+    const driverBar = el("div", "");
+    driverBar.style.marginBottom = "10px";
+    const reqBtn = el("button", "mini-btn yago", "🚕 Нужна 2-я машина (Ya.Go)");
+    reqBtn.onclick = () => requestYagoCar(shift.shift_group);
+    driverBar.appendChild(reqBtn);
+    card.appendChild(driverBar);
+  }
+
   if (isStaff && !warn && shift.slots.length > 1) {
     const shiftBar = el("div", "admin-bar");
     shiftBar.style.marginTop = "0";
@@ -370,12 +395,19 @@ function buildShiftCard(shift) {
           smsBtn.onclick = function() { toggleYandexSms(b.id); };
           rightActions.appendChild(smsBtn);
         }
+        if (role === "driver") {
+          const noShowBtn = el("button", "mini-btn red", "Не пришёл");
+          noShowBtn.style.marginLeft = "6px";
+          noShowBtn.onclick = () => reportNoShow(b.id, b.display_text);
+          rightActions.appendChild(noShowBtn);
+        }
 
         if (canEditThis) {
           const del = el("button", "del-btn", "✕");
           del.onclick = function() { deleteBooking(b.id); };
           rightActions.appendChild(del);
         }
+
 
         if (rightActions.children.length > 0) {
           li.appendChild(rightActions);
@@ -540,16 +572,31 @@ async function editBooking(id, currentText) {
 }
 
 async function deleteBooking(id) {
+  let noPenalty = false;
+  if (state.session && (state.session.role === "reception" || state.session.role === "superadmin")) {
+    const mode = prompt(
+      "Удалить пассажира?\n" +
+      "1 — Обычное удаление (если до выезда < 1 часа — попадёт в журнал со штрафом)\n" +
+      "2 — Уважительная причина (БЕЗ штрафа)",
+      "1"
+    );
+    if (mode === null) return;
+    if (mode.trim() === "2") noPenalty = true;
+  } else {
+    if (!confirm("Снять вашу запись с этого рейса?")) return;
+  }
+
   await fetch("/api/bookings/" + id, {
     method: "DELETE",
-    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({
       device_token: state.deviceToken,
       employee_id: state.employeeId,
-      employee_pin: state.employeePin
+      employee_pin: state.employeePin,
+      no_penalty: noPenalty
     })
   });
-  loadSchedule();
+  await loadSchedule();
 }
 
 async function assignVehicle(slotId, driverId, customDetails) {
@@ -1126,6 +1173,121 @@ function toggleTheme() {
   const next = current === "light" ? "dark" : "light";
   localStorage.setItem("shuttle_theme", next);
   applyTheme(next);
+}
+
+async function requestYagoCar(shiftGroup) {
+  const note = prompt("Комментарий для ресепшена (например: сменщик на выходном, нужно 1 такси):", "");
+  if (note === null) return;
+  const res = await fetch("/api/driver/yago-request", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({
+      ride_date: state.selectedDate,
+      shift_group: shiftGroup,
+      cars_needed: 1,
+      note: note
+    })
+  });
+  if (res.ok) {
+    alert("Запрос на 2-ю машину Ya.Go отправлен на ресепшен!");
+    await loadSchedule();
+  }
+}
+
+async function resolveYagoRequest(id) {
+  await fetch(`/api/driver/yago-request/${id}/resolve`, {
+    method: "POST",
+    headers: authHeaders()
+  });
+  await loadSchedule();
+}
+
+async function reportNoShow(bookingId, empName) {
+  if (!confirm(`Зафиксировать неявку пассажира «${empName}» (ожидание 3 мин. истекло)?`)) return;
+  const res = await fetch("/api/driver/no-show", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({ booking_id: bookingId })
+  });
+  if (res.ok) alert("Неявка зафиксирована в журнале.");
+}
+
+function openLogsModal() {
+  const today = formatLocalDate(new Date());
+  const dFrom = new Date();
+  dFrom.setDate(dFrom.getDate() - 14);
+  document.getElementById("logDateFrom").value = formatLocalDate(dFrom);
+  document.getElementById("logDateTo").value = today;
+  openModal("logsModal");
+  loadLogs();
+}
+
+function buildLogsQuery() {
+  const p = new URLSearchParams();
+  const df = document.getElementById("logDateFrom").value;
+  const dt = document.getElementById("logDateTo").value;
+  const ev = document.getElementById("logEventType").value;
+  const q = document.getElementById("logSearchInput").value.trim();
+  if (df) p.set("date_from", df);
+  if (dt) p.set("date_to", dt);
+  if (ev) p.set("event_type", ev);
+  if (q) p.set("driver_name", q);
+  return p.toString();
+}
+
+async function loadLogs() {
+  const res = await fetch("/api/admin/logs?" + buildLogsQuery(), { headers: authHeaders() });
+  if (!res.ok) return;
+  const data = await res.json();
+
+  const sumEl = document.getElementById("logsSummary");
+  let badges = `<span class="cap-badge">🚕 Вызовов Ya.Go: <b>${data.yago_count}</b></span>
+                <span class="cap-badge warn">⚠️ Поздних отмен / неявок: <b>${data.penalty_count}</b></span>`;
+  for (const [drv, [trips, pax]] of Object.entries(data.driver_stats || {})) {
+    badges += `<span class="cap-badge">🚗 ${drv}: <b>${trips}</b> рейсов (${pax} чел.)</span>`;
+  }
+  sumEl.innerHTML = badges;
+
+  const wrap = document.getElementById("logsTableWrap");
+  if (!data.logs.length) {
+    wrap.innerHTML = `<div style="color:var(--muted); font-size:13px;">Записей за выбранный период пока нет.</div>`;
+    return;
+  }
+
+  const labels = {
+    driver_trip: "🚗 Рейс водителя",
+    yago_taxi: "🚕 Яндекс Такси",
+    yago_request: "📢 Запрос 2-й Ya.Go",
+    late_cancel: "⏱ Поздняя отмена (<1ч)",
+    no_show: "❌ Неявка на посадку"
+  };
+
+  wrap.innerHTML = data.logs.map(r => {
+    const dt = new Date(r.created_at).toLocaleString("ru-RU");
+    const who = r.employee_name || r.driver_name || "";
+    const pen = r.is_penalty ? `<span style="color:var(--red); font-weight:700;">[ШТРАФ]</span> ` : "";
+    return `<div class="staff-row" style="flex-direction:column; align-items:flex-start; gap:4px;">
+      <div style="display:flex; justify-content:space-between; width:100%;">
+        <span>${pen}<b>${labels[r.event_type] || r.event_type}</b> · ${r.ride_date} (${r.slot_time} ${r.direction})</span>
+        <span style="color:var(--muted); font-size:11.5px;">Запись: ${dt}</span>
+      </div>
+      <div style="font-size:12.5px; color:var(--muted);">
+        ${who ? `Участник: <b>${who}</b> · ` : ""}${r.passengers_count ? `Пассажиров: ${r.passengers_count} (${r.passengers_list}) · ` : ""}${r.notes || ""} <i style="opacity:0.75;">(записал: ${r.recorded_by})</i>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function downloadLogsCsv() {
+  const res = await fetch("/api/admin/logs/export.csv?" + buildLogsQuery(), { headers: authHeaders() });
+  if (!res.ok) return alert("Ошибка выгрузки отчёта");
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `skataxi_report_${formatLocalDate(new Date())}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 init();

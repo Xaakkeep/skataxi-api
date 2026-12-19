@@ -3,12 +3,12 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{Duration, Local, NaiveDate, NaiveTime};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use std::{collections::BTreeMap, env, sync::Arc};
@@ -40,6 +40,18 @@ struct ScheduleResponse {
     date: NaiveDate,
     shifts: Vec<ShiftGroupDto>,
     drivers: Vec<PublicDriverDto>,
+    yago_requests: Vec<YagoRequestDto>,
+}
+
+#[derive(Serialize, FromRow)]
+struct YagoRequestDto {
+    id: i32,
+    ride_date: NaiveDate,
+    shift_group: String,
+    requested_by: String,
+    cars_needed: i32,
+    note: Option<String>,
+    created_at_fmt: String,
 }
 
 #[derive(Serialize, FromRow)]
@@ -150,12 +162,13 @@ struct DeleteBookingReq {
     device_token: Uuid,
     employee_id: Option<i32>,
     employee_pin: Option<String>,
+    no_penalty: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct AssignVehicleReq {
     slot_id: i32,
-    driver_id: Option<i32>, // ID водителя из staff_users, либо None для Яндекс Такси
+    driver_id: Option<i32>,
     custom_details: Option<String>,
     employee_id: Option<i32>,
     employee_pin: Option<String>,
@@ -168,12 +181,63 @@ struct UpdateVehicleStatusReq {
     parking_note: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct CreateYagoReq {
+    ride_date: NaiveDate,
+    shift_group: String,
+    cars_needed: Option<i32>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NoShowReq {
+    booking_id: i32,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LogFilterQuery {
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+    event_type: Option<String>,
+    driver_name: Option<String>,
+    pin: Option<String>,
+}
+
+#[derive(Serialize, FromRow)]
+struct TripLogDto {
+    id: i32,
+    event_type: String,
+    ride_date: NaiveDate,
+    shift_group: String,
+    slot_time: String,
+    direction: String,
+    driver_name: Option<String>,
+    vehicle_info: Option<String>,
+    employee_name: Option<String>,
+    passengers_count: i32,
+    passengers_list: Option<String>,
+    minutes_before_departure: Option<i32>,
+    is_penalty: bool,
+    recorded_by: String,
+    notes: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+struct LogsResponse {
+    logs: Vec<TripLogDto>,
+    driver_stats: BTreeMap<String, (usize, i64)>, // driver -> (trips, total_passengers)
+    yago_count: usize,
+    penalty_count: usize,
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
 
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
-    let master_pin = env::var("ADMIN_PIN").unwrap_or_else(|_| "4829".to_string());
+    let master_pin = env::var("ADMIN_PIN").unwrap_or_else(|_| "change_me".to_string());
 
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -210,7 +274,6 @@ async fn main() {
             "/api/version",
             get(|| async {
                 let raw = std::env::var("APP_VERSION").unwrap_or_else(|_| "dev".to_string());
-                // Укорачиваем длинный git-хеш до 7 символов, если он передан в скобках
                 let short = if let Some((prefix, hash)) = raw.split_once('(') {
                     let h = hash.trim_end_matches(')');
                     let short_h: String = h.chars().take(7).collect();
@@ -221,7 +284,6 @@ async fn main() {
                 Json(serde_json::json!({ "version": short }))
             }),
         )
-
         .route("/api/auth/verify-pin", post(verify_pin))
         .route("/api/schedule", get(get_schedule))
         .route("/api/bookings", post(create_booking))
@@ -242,6 +304,14 @@ async fn main() {
             "/api/admin/vehicles/:id",
             patch(update_vehicle_status).delete(remove_vehicle),
         )
+        .route("/api/driver/yago-request", post(create_yago_request))
+        .route(
+            "/api/driver/yago-request/:id/resolve",
+            post(resolve_yago_request),
+        )
+        .route("/api/driver/no-show", post(report_no_show))
+        .route("/api/admin/logs", get(list_logs))
+        .route("/api/admin/logs/export.csv", get(export_logs_csv))
         .route("/api/employee/auth", post(employee_auth))
         .route(
             "/api/superadmin/employees",
@@ -273,6 +343,10 @@ async fn resolve_auth(state: &AppState, headers: &HeaderMap) -> Result<AuthSessi
         .unwrap_or("")
         .trim();
 
+    resolve_auth_by_pin(state, pin).await
+}
+
+async fn resolve_auth_by_pin(state: &AppState, pin: &str) -> Result<AuthSession, StatusCode> {
     if pin.is_empty() {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -313,6 +387,16 @@ async fn resolve_auth(state: &AppState, headers: &HeaderMap) -> Result<AuthSessi
     }
 }
 
+fn minutes_until_departure(ride_date: NaiveDate, dep_time: NaiveTime) -> i32 {
+    let naive_dt = NaiveDateTime::new(ride_date, dep_time);
+    let dep_local = Local
+        .from_local_datetime(&naive_dt)
+        .single()
+        .unwrap_or_else(|| Local::now());
+    let diff = dep_local.signed_duration_since(Local::now());
+    diff.num_minutes() as i32
+}
+
 async fn employee_auth(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<EmployeeAuthReq>,
@@ -323,7 +407,6 @@ async fn employee_auth(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    // Ищем сотрудника по фамилии (без учёта регистра)
     let existing: Option<(i32, String, String)> = sqlx::query_as(
         "SELECT id, full_name, pin_code FROM employees WHERE LOWER(full_name) = LOWER($1)",
     )
@@ -340,11 +423,10 @@ async fn employee_auth(
                 pin_code: db_pin,
             }));
         } else {
-            return Err(StatusCode::UNAUTHORIZED); // Фамилия занята, неверный PIN
+            return Err(StatusCode::UNAUTHORIZED);
         }
     }
 
-    // Если нового сотрудника ещё нет в базе — регистрируем автоматически
     let row: (i32, String, String) = sqlx::query_as(
         "INSERT INTO employees (full_name, pin_code) VALUES ($1, $2) RETURNING id, full_name, pin_code",
     )
@@ -563,7 +645,7 @@ async fn create_staff(
             let _ = state.tx.send("updated".to_string());
             Ok(StatusCode::CREATED)
         }
-        Err(_) => Err(StatusCode::CONFLICT), // PIN уже занят
+        Err(_) => Err(StatusCode::CONFLICT),
     }
 }
 
@@ -691,6 +773,18 @@ async fn get_schedule(
     .await
     .unwrap_or_default();
 
+    let yago_requests: Vec<YagoRequestDto> = sqlx::query_as(
+        "SELECT id, ride_date, shift_group, requested_by, cars_needed, note,
+                TO_CHAR(created_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS created_at_fmt
+         FROM yago_requests
+         WHERE ride_date = $1 AND resolved = FALSE
+         ORDER BY id DESC",
+    )
+    .bind(target_date)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
     let slot_rows: Vec<SlotRow> = sqlx::query_as(
         "SELECT id, shift_group, period, departure_time, direction
          FROM slots WHERE ride_date = $1 ORDER BY sort_order ASC",
@@ -706,7 +800,7 @@ async fn get_schedule(
     for row in slot_rows {
         let bookings: Vec<BookingDto> = sqlx::query_as(
             "SELECT id, display_text, device_token, employee_id, has_yandex_sms,
-                    TO_CHAR(created_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS booked_at
+                    TO_CHAR(created_at AT TIME ZONE 'Europe/Moscow', 'DD.MM HH24:MI') AS booked_at
              FROM bookings WHERE slot_id = $1 ORDER BY id ASC",
         )
         .bind(row.id)
@@ -765,6 +859,7 @@ async fn get_schedule(
         date: target_date,
         shifts,
         drivers,
+        yago_requests,
     }))
 }
 
@@ -797,7 +892,6 @@ fn is_booking_closed(ride_date: NaiveDate, shift_group: &str) -> bool {
     false
 }
 
-
 async fn create_booking(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -814,7 +908,6 @@ async fn create_booking(
         Some("reception" | "superadmin")
     );
 
-        // Получаем дату и группу смены слота
     let slot_info: Option<(NaiveDate, String)> =
         sqlx::query_as("SELECT ride_date, shift_group FROM slots WHERE id = $1")
             .bind(payload.slot_id)
@@ -827,7 +920,6 @@ async fn create_booking(
     if !is_reception_or_admin && is_booking_closed(ride_date, &shift_group) {
         return Err(StatusCode::LOCKED);
     }
-
 
     let valid_emp_id = verify_employee_creds(
         &state.db,
@@ -969,22 +1061,23 @@ async fn delete_booking(
     headers: HeaderMap,
     Json(payload): Json<DeleteBookingReq>,
 ) -> Result<StatusCode, StatusCode> {
-    let is_staff = resolve_auth(&state, &headers).await.is_ok();
+    let staff_session = resolve_auth(&state, &headers).await.ok();
+    let is_staff = staff_session.is_some();
 
-    if !is_staff {
-        let slot_info: Option<(NaiveDate, String)> = sqlx::query_as(
-            "SELECT s.ride_date, s.shift_group FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE b.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let booking_info: Option<(String, NaiveDate, String, NaiveTime, String)> = sqlx::query_as(
+        "SELECT b.display_text, s.ride_date, s.shift_group, s.departure_time, s.direction
+         FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE b.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        if let Some((ride_date, shift_group)) = slot_info {
-            if is_booking_closed(ride_date, &shift_group) {
-                return Err(StatusCode::LOCKED);
-            }
-        }
+    let (emp_name, ride_date, shift_group, dep_time, direction) =
+        booking_info.ok_or(StatusCode::NOT_FOUND)?;
+
+    if !is_staff && is_booking_closed(ride_date, &shift_group) {
+        return Err(StatusCode::LOCKED);
     }
 
     let res = if is_staff {
@@ -1013,6 +1106,34 @@ async fn delete_booking(
 
     match res {
         Ok(r) if r.rows_affected() > 0 => {
+            if let Some(session) = staff_session {
+                let mins_left = minutes_until_departure(ride_date, dep_time);
+                if mins_left < 60 && mins_left >= -30 {
+                    let is_penalty = !payload.no_penalty.unwrap_or(false);
+                    let _ = sqlx::query(
+                        "INSERT INTO trip_logs (
+                            event_type, ride_date, shift_group, slot_time, direction,
+                            employee_name, minutes_before_departure, is_penalty, recorded_by, notes
+                         ) VALUES ('late_cancel', $1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    )
+                    .bind(ride_date)
+                    .bind(&shift_group)
+                    .bind(dep_time.format("%H:%M").to_string())
+                    .bind(&direction)
+                    .bind(&emp_name)
+                    .bind(mins_left)
+                    .bind(is_penalty)
+                    .bind(&session.name)
+                    .bind(if is_penalty {
+                        "Отмена менее чем за 1 час до выезда"
+                    } else {
+                        "Отмена < 1 ч (уважительная причина)"
+                    })
+                    .execute(&state.db)
+                    .await;
+                }
+            }
+
             let _ = state.tx.send("updated".to_string());
             Ok(StatusCode::NO_CONTENT)
         }
@@ -1026,36 +1147,28 @@ async fn assign_vehicle(
     headers: HeaderMap,
     Json(payload): Json<AssignVehicleReq>,
 ) -> Result<StatusCode, StatusCode> {
-    let session = resolve_auth(&state, &headers).await?;
-
     let staff = resolve_auth(&state, &headers).await.ok();
+    let mut recorded_by = "Сотрудник (Ya.Go СМС)".to_string();
 
     if let Some(ref session) = staff {
         if session.role == "driver" && payload.driver_id != session.staff_id {
             return Err(StatusCode::FORBIDDEN);
         }
-    } else {
-        // Обычный сотрудник может добавить ТОЛЬКО Яндекс Такси (driver_id == None) и только при наличии метки Ya.Go СМС
-        if payload.driver_id.is_some()
-            || !can_employee_manage_yandex(
-                &state.db,
-                payload.slot_id,
-                payload.employee_id,
-                payload.employee_pin.as_deref(),
-                payload.device_token,
-            )
-            .await
-        {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+        recorded_by = session.name.clone();
+    } else if payload.driver_id.is_some()
+        || !can_employee_manage_yandex(
+            &state.db,
+            payload.slot_id,
+            payload.employee_id,
+            payload.employee_pin.as_deref(),
+            payload.device_token,
+        )
+        .await
+    {
+        return Err(StatusCode::UNAUTHORIZED);
     }
 
-    // Водитель может назначить только сам себя (не другого водителя и не такси)
-    if session.role == "driver" && payload.driver_id != session.staff_id {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    let (driver_type, title, details) = if let Some(driver_id) = payload.driver_id {
+    let (driver_type, title, details, driver_name_opt) = if let Some(driver_id) = payload.driver_id {
         let row: Option<(String, String, String)> = sqlx::query_as(
             "SELECT name, car_model, plate_number FROM staff_users WHERE id = $1 AND role = 'driver'",
         )
@@ -1067,7 +1180,6 @@ async fn assign_vehicle(
         let (name, car, plate) = row.ok_or(StatusCode::BAD_REQUEST)?;
         let title = format!("{} · {} {}", name, car, plate).trim().to_string();
 
-        // Проверяем, не назначен ли уже этот водитель на данный слот
         let already_assigned: Option<(i32,)> =
             sqlx::query_as("SELECT id FROM assigned_vehicles WHERE slot_id = $1 AND title = $2")
                 .bind(payload.slot_id)
@@ -1084,6 +1196,7 @@ async fn assign_vehicle(
             "driver".to_string(),
             title,
             payload.custom_details.unwrap_or_default(),
+            Some(name),
         )
     } else {
         (
@@ -1092,6 +1205,7 @@ async fn assign_vehicle(
             payload
                 .custom_details
                 .unwrap_or_else(|| "Машина заказана".to_string()),
+            Some("Яндекс Такси".to_string()),
         )
     };
 
@@ -1106,6 +1220,56 @@ async fn assign_vehicle(
     .execute(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if let Ok(Some((ride_date, shift_group, dep_time, direction))) = sqlx::query_as::<
+        _,
+        (NaiveDate, String, NaiveTime, String),
+    >(
+        "SELECT ride_date, shift_group, departure_time, direction FROM slots WHERE id = $1",
+    )
+    .bind(payload.slot_id)
+    .fetch_optional(&state.db)
+    .await
+    {
+        let passengers: Vec<(String,)> =
+            sqlx::query_as("SELECT display_text FROM bookings WHERE slot_id = $1 ORDER BY id ASC")
+                .bind(payload.slot_id)
+                .fetch_all(&state.db)
+                .await
+                .unwrap_or_default();
+
+        let p_count = passengers.len() as i32;
+        let p_list = passengers
+            .into_iter()
+            .map(|p| p.0)
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let ev_type = if driver_type == "driver" {
+            "driver_trip"
+        } else {
+            "yago_taxi"
+        };
+
+        let _ = sqlx::query(
+            "INSERT INTO trip_logs (
+                event_type, ride_date, shift_group, slot_time, direction,
+                driver_name, vehicle_info, passengers_count, passengers_list, recorded_by
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(ev_type)
+        .bind(ride_date)
+        .bind(&shift_group)
+        .bind(dep_time.format("%H:%M").to_string())
+        .bind(&direction)
+        .bind(&driver_name_opt)
+        .bind(format!("{} {}", title, details).trim().to_string())
+        .bind(p_count)
+        .bind(&p_list)
+        .bind(&recorded_by)
+        .execute(&state.db)
+        .await;
+    }
 
     let _ = state.tx.send("updated".to_string());
     Ok(StatusCode::CREATED)
@@ -1197,12 +1361,13 @@ async fn update_vehicle_details(
     Json(payload): Json<UpdateVehicleDetailsReq>,
 ) -> Result<StatusCode, StatusCode> {
     if resolve_auth(&state, &headers).await.is_err() {
-        let slot_row: Option<(i32,)> =
-            sqlx::query_as("SELECT slot_id FROM assigned_vehicles WHERE id = $1 AND driver_type = 'yandex'")
-                .bind(id)
-                .fetch_optional(&state.db)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let slot_row: Option<(i32,)> = sqlx::query_as(
+            "SELECT slot_id FROM assigned_vehicles WHERE id = $1 AND driver_type = 'yandex'",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
         let (slot_id,) = slot_row.ok_or(StatusCode::FORBIDDEN)?;
         if !can_employee_manage_yandex(
@@ -1229,10 +1394,248 @@ async fn update_vehicle_details(
     Ok(StatusCode::OK)
 }
 
+async fn create_yago_request(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateYagoReq>,
+) -> Result<StatusCode, StatusCode> {
+    let session = resolve_auth(&state, &headers).await?;
+    let cars = payload.cars_needed.unwrap_or(1).max(1);
+    let note = payload.note.unwrap_or_default().trim().to_string();
+
+    sqlx::query(
+        "INSERT INTO yago_requests (ride_date, shift_group, requested_by, cars_needed, note)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(payload.ride_date)
+    .bind(payload.shift_group.trim())
+    .bind(&session.name)
+    .bind(cars)
+    .bind(&note)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let _ = sqlx::query(
+        "INSERT INTO trip_logs (
+            event_type, ride_date, shift_group, slot_time, direction,
+            driver_name, recorded_by, notes
+         ) VALUES ('yago_request', $1, $2, '-', 'Весь рейс', $3, $3, $4)",
+    )
+    .bind(payload.ride_date)
+    .bind(payload.shift_group.trim())
+    .bind(&session.name)
+    .bind(format!("Запрошено машин Ya.Go: {}. {}", cars, note).trim().to_string())
+    .execute(&state.db)
+    .await;
+
+    let _ = state.tx.send("updated".to_string());
+    Ok(StatusCode::CREATED)
+}
+
+async fn resolve_yago_request(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i32>,
+    headers: HeaderMap,
+) -> Result<StatusCode, StatusCode> {
+    let _session = resolve_auth(&state, &headers).await?;
+
+    sqlx::query("UPDATE yago_requests SET resolved = TRUE WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let _ = state.tx.send("updated".to_string());
+    Ok(StatusCode::OK)
+}
+
+async fn report_no_show(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<NoShowReq>,
+) -> Result<StatusCode, StatusCode> {
+    let session = resolve_auth(&state, &headers).await?;
+
+    let info: Option<(String, NaiveDate, String, NaiveTime, String)> = sqlx::query_as(
+        "SELECT b.display_text, s.ride_date, s.shift_group, s.departure_time, s.direction
+         FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE b.id = $1",
+    )
+    .bind(payload.booking_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let (emp_name, ride_date, shift_group, dep_time, direction) =
+        info.ok_or(StatusCode::NOT_FOUND)?;
+
+    let note = payload
+        .note
+        .unwrap_or_else(|| "Не явился на посадку (ожидание 3 мин.)".to_string());
+
+    sqlx::query(
+        "INSERT INTO trip_logs (
+            event_type, ride_date, shift_group, slot_time, direction,
+            driver_name, employee_name, is_penalty, recorded_by, notes
+         ) VALUES ('no_show', $1, $2, $3, $4, $5, $6, TRUE, $7, $8)",
+    )
+    .bind(ride_date)
+    .bind(&shift_group)
+    .bind(dep_time.format("%H:%M").to_string())
+    .bind(&direction)
+    .bind(&session.name)
+    .bind(&emp_name)
+    .bind(&session.name)
+    .bind(note.trim())
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let _ = state.tx.send("updated".to_string());
+    Ok(StatusCode::CREATED)
+}
+
+async fn fetch_filtered_logs(
+    db: &PgPool,
+    q: &LogFilterQuery,
+) -> Result<Vec<TripLogDto>, StatusCode> {
+    let from = q
+        .date_from
+        .unwrap_or_else(|| Local::now().date_naive() - Duration::days(30));
+    let to = q
+        .date_to
+        .unwrap_or_else(|| Local::now().date_naive() + Duration::days(7));
+
+    sqlx::query_as::<_, TripLogDto>(
+        "SELECT * FROM trip_logs
+         WHERE ride_date BETWEEN $1 AND $2
+           AND ($3::text IS NULL OR $3 = '' OR event_type = $3)
+           AND ($4::text IS NULL OR $4 = '' OR driver_name ILIKE '%' || $4 || '%' OR employee_name ILIKE '%' || $4 || '%')
+         ORDER BY ride_date DESC, slot_time DESC, id DESC
+         LIMIT 1000",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(&q.event_type)
+    .bind(&q.driver_name)
+    .fetch_all(db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn list_logs(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LogFilterQuery>,
+) -> Result<Json<LogsResponse>, StatusCode> {
+    let session = resolve_auth(&state, &headers).await?;
+    if session.role != "superadmin" && session.role != "reception" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let logs = fetch_filtered_logs(&state.db, &q).await?;
+
+    let mut driver_stats: BTreeMap<String, (usize, i64)> = BTreeMap::new();
+    let mut yago_count = 0usize;
+    let mut penalty_count = 0usize;
+
+    for item in &logs {
+        if item.event_type == "driver_trip" {
+            if let Some(ref d_name) = item.driver_name {
+                let entry = driver_stats.entry(d_name.clone()).or_insert((0, 0));
+                entry.0 += 1;
+                entry.1 += item.passengers_count as i64;
+            }
+        } else if item.event_type == "yago_taxi" {
+            yago_count += 1;
+        }
+        if item.is_penalty {
+            penalty_count += 1;
+        }
+    }
+
+    Ok(Json(LogsResponse {
+        logs,
+        driver_stats,
+        yago_count,
+        penalty_count,
+    }))
+}
+
+async fn export_logs_csv(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<LogFilterQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let session = match resolve_auth(&state, &headers).await {
+        Ok(s) => s,
+        Err(_) => {
+            let pin = q.pin.as_deref().unwrap_or("");
+            resolve_auth_by_pin(&state, pin).await?
+        }
+    };
+
+    if session.role != "superadmin" && session.role != "reception" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let logs = fetch_filtered_logs(&state.db, &q).await?;
+
+    let mut csv = String::from("\u{FEFF}ID;Дата рейса;Время;Направление;Событие;Водитель / Такси;Автомобиль;Сотрудник;Пассажиров;Список пассажиров;Мин. до выезда;Штраф;Кто зафиксировал;Примечание;Дата и время записи\r\n");
+
+    for r in logs {
+        let ev_label = match r.event_type.as_str() {
+            "driver_trip" => "Рейс штатного водителя",
+            "yago_taxi" => "Вызов Яндекс Такси",
+            "yago_request" => "Запрос 2-й машины Ya.Go",
+            "late_cancel" => "Поздняя отмена (< 1 ч)",
+            "no_show" => "Неявка на посадку",
+            other => other,
+        };
+        let created_local = r.created_at.with_timezone(&Local).format("%d.%m.%Y %H:%M:%S");
+        let ride_fmt = r.ride_date.format("%d.%m.%Y");
+        let penalty_str = if r.is_penalty { "ДА" } else { "Нет" };
+        let mins_str = r
+            .minutes_before_departure
+            .map(|m| m.to_string())
+            .unwrap_or_default();
+
+        let line = format!(
+            "{};{};{};\"{}\";\"{}\";\"{}\";\"{}\";\"{}\";{};\"{}\";{};{};\"{}\";\"{}\";{}\r\n",
+            r.id,
+            ride_fmt,
+            r.slot_time,
+            r.direction.replace('"', "\"\""),
+            ev_label,
+            r.driver_name.unwrap_or_default().replace('"', "\"\""),
+            r.vehicle_info.unwrap_or_default().replace('"', "\"\""),
+            r.employee_name.unwrap_or_default().replace('"', "\"\""),
+            r.passengers_count,
+            r.passengers_list.unwrap_or_default().replace('"', "\"\""),
+            mins_str,
+            penalty_str,
+            r.recorded_by.replace('"', "\"\""),
+            r.notes.unwrap_or_default().replace('"', "\"\""),
+            created_local
+        );
+        csv.push_str(&line);
+    }
+
+    let resp_headers = [
+        (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+        (
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"skataxi_journal.csv\"",
+        ),
+    ];
+
+    Ok((resp_headers, csv))
+}
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_socket(socket, state))
 }
+
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.tx.subscribe();
     while let Ok(msg) = rx.recv().await {
