@@ -197,6 +197,7 @@ async function loadSchedule() {
     }
     document.getElementById("errBox").style.display = "none";
     const data = await res.json();
+    state.schedule = data;
     state.drivers = data.drivers || [];
 
     state.hasMorningBooking = false;
