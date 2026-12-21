@@ -105,32 +105,41 @@ async function restoreSession(pin) {
 function updateHeaderUI() {
   document.getElementById("userNameLabel").textContent = state.userName || "Войти (ФИО + PIN)";
   const adminBtn = document.getElementById("adminToggleBtn");
-  const superBtn = document.getElementById("superAdminBtn");
-  const manualBtn = document.getElementById("manualBookBtn");
-  const empBtn = document.getElementById("employeesAdminBtn");
+  const drawerBtn = document.getElementById("adminDrawerBtn");
+  const drawerStaffBtn = document.getElementById("drawerStaffBtn");
+  const drawerRoleLabel = document.getElementById("drawerRoleLabel");
   const role = state.session ? state.session.role : "";
-  const logsBtn = document.getElementById("logsBtn");
-  if (logsBtn) logsBtn.style.display = (role === "superadmin" || role === "reception") ? "inline-block" : "none";
-  const customBtn = document.getElementById("customSlotBtn");
-  if (customBtn) customBtn.style.display = (role === "superadmin" || role === "reception") ? "inline-block" : "none";
-
-
+  const isAdminOrRec = role === "reception" || role === "superadmin";
 
   if (state.session) {
     adminBtn.classList.add("active-admin");
     adminBtn.textContent = "🔑 " + state.session.name + " (Выйти)";
-    const isAdminOrRec = state.session.role === "reception" || state.session.role === "superadmin";
-    superBtn.style.display = state.session.role === "superadmin" ? "inline-block" : "none";
-    manualBtn.style.display = isAdminOrRec ? "inline-block" : "none";
-    empBtn.style.display = isAdminOrRec ? "inline-block" : "none";
+    if (drawerBtn) drawerBtn.style.display = isAdminOrRec ? "inline-block" : "none";
+    if (drawerStaffBtn) drawerStaffBtn.style.display = role === "superadmin" ? "flex" : "none";
+    if (drawerRoleLabel) {
+      drawerRoleLabel.textContent = state.session.name + " · " + (role === "superadmin" ? "Суперадмин" : "Ресепшен");
+    }
   } else {
     adminBtn.classList.remove("active-admin");
     adminBtn.textContent = "🔑 Вход по PIN";
-    superBtn.style.display = "none";
-    manualBtn.style.display = "none";
-    empBtn.style.display = "none";
+    if (drawerBtn) drawerBtn.style.display = "none";
+    if (drawerStaffBtn) drawerStaffBtn.style.display = "none";
+    closeAdminDrawer();
   }
 }
+
+function openAdminDrawer() {
+  document.getElementById("adminDrawerBackdrop").classList.add("open");
+  document.getElementById("adminDrawer").classList.add("open");
+}
+
+function closeAdminDrawer() {
+  const bd = document.getElementById("adminDrawerBackdrop");
+  const dr = document.getElementById("adminDrawer");
+  if (bd) bd.classList.remove("open");
+  if (dr) dr.classList.remove("open");
+}
+
 
 function getShiftLockInfo(shiftGroup) {
   const now = new Date();
