@@ -8,7 +8,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use std::{collections::BTreeMap, env, sync::Arc};
@@ -331,6 +331,10 @@ async fn main() {
             "/api/superadmin/staff/:id",
             patch(update_staff).delete(delete_staff),
         )
+
+        .route("/api/admin/slots", post(create_custom_slot))
+        .route("/api/admin/slots/:id", axum::routing::delete(delete_custom_slot))
+
         .route("/ws", get(ws_handler))
         .fallback_service(ServeDir::new("static"))
         .layer(CorsLayer::permissive())
@@ -792,7 +796,7 @@ async fn get_schedule(
 
     let slot_rows: Vec<SlotRow> = sqlx::query_as(
         "SELECT id, shift_group, period, departure_time, direction
-         FROM slots WHERE ride_date = $1 ORDER BY sort_order ASC",
+         FROM slots WHERE ride_date = $1 ORDER BY departure_time ASC, sort_order ASC",
     )
     .bind(target_date)
     .fetch_all(&state.db)
@@ -878,6 +882,10 @@ fn is_booking_closed(ride_date: NaiveDate, shift_group: &str) -> bool {
     let t_2100 = NaiveTime::from_hms_opt(21, 0, 0).unwrap();
 
     if ride_date < today {
+        return true;
+    }
+
+    if shift_group.starts_with("custom_") {
         return true;
     }
 
@@ -1714,3 +1722,92 @@ async fn register_fcm_token(
     Ok(StatusCode::OK)
 }
 
+#[derive(Deserialize)]
+struct CreateCustomSlotReq {
+    ride_date: NaiveDate,
+    departure_time: String, // "08:30"
+    direction: String,      // "из Лисьего носа" или "от Работы до Беговой"
+    passenger_name: Option<String>,
+    device_token: Option<Uuid>,
+}
+
+async fn create_custom_slot(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateCustomSlotReq>,
+) -> Result<StatusCode, StatusCode> {
+    let session = resolve_auth(&state, &headers).await?;
+    if session.role != "superadmin" && session.role != "reception" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let dir = payload.direction.trim();
+    if dir.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let dep_time = NaiveTime::parse_from_str(payload.departure_time.trim(), "%H:%M")
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    let period = if dep_time.hour() < 13 { "morning" } else { "evening" };
+    // Сортируем по минутам с начала суток (от 0 до 1440), чтобы кастомный рейс встал точно по времени
+    let sort_order = (dep_time.hour() * 60 + dep_time.minute()) as i32;
+    let shift_group = format!("custom_{}", Uuid::new_v4().simple());
+
+    let (slot_id,): (i32,) = sqlx::query_as(
+        "INSERT INTO slots (ride_date, shift_group, period, departure_time, direction, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id",
+    )
+    .bind(payload.ride_date)
+    .bind(&shift_group)
+    .bind(period)
+    .bind(dep_time)
+    .bind(dir)
+    .bind(sort_order)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if let Some(ref p_name) = payload.passenger_name {
+        let trimmed = p_name.trim();
+        if !trimmed.is_empty() {
+            let tok = payload.device_token.unwrap_or_else(Uuid::new_v4);
+            let _ = sqlx::query(
+                "INSERT INTO bookings (slot_id, display_text, device_token) VALUES ($1, $2, $3)",
+            )
+            .bind(slot_id)
+            .bind(trimmed)
+            .bind(tok)
+            .execute(&state.db)
+            .await;
+        }
+    }
+
+    let _ = state.tx.send("updated".to_string());
+    Ok(StatusCode::CREATED)
+}
+
+async fn delete_custom_slot(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i32>,
+    headers: HeaderMap,
+) -> Result<StatusCode, StatusCode> {
+    let session = resolve_auth(&state, &headers).await?;
+    if session.role != "superadmin" && session.role != "reception" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let res = sqlx::query("DELETE FROM slots WHERE id = $1 AND shift_group LIKE 'custom_%'")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if res.rows_affected() > 0 {
+        let _ = state.tx.send("updated".to_string());
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}

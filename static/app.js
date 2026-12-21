@@ -111,6 +111,9 @@ function updateHeaderUI() {
   const role = state.session ? state.session.role : "";
   const logsBtn = document.getElementById("logsBtn");
   if (logsBtn) logsBtn.style.display = (role === "superadmin" || role === "reception") ? "inline-block" : "none";
+  const customBtn = document.getElementById("customSlotBtn");
+  if (customBtn) customBtn.style.display = (role === "superadmin" || role === "reception") ? "inline-block" : "none";
+
 
 
   if (state.session) {
@@ -153,6 +156,10 @@ function getShiftLockInfo(shiftGroup) {
 
   if (state.selectedDate === tomorrowStr && shiftGroup.startsWith("morning_") && hour >= 21) {
     return { closed: true, reason: "🔒 Закрыто с 21:00" };
+  }
+
+  if (shiftGroup.startsWith("custom_")) {
+    return { closed: true, reason: "🔒 Запись через ресепшен" };
   }
 
   return { closed: false, reason: "" };
@@ -245,10 +252,28 @@ function buildShiftCard(shift) {
     ? shift.total_passengers + " чел · Нужно " + shift.required_cars + " маш."
     : shift.total_passengers + "/4 чел · 1 машина";
 
+  const isCustom = shift.shift_group.startsWith("custom_");
+  const titleText = isCustom && shift.slots[0]
+    ? "⭐ Доп. рейс · Выезд " + shift.slots[0].departure_time
+    : (SHIFT_TITLES[shift.shift_group] || shift.shift_group);
+
   const header = el("div", "shift-header");
-  header.appendChild(el("span", "shift-name", SHIFT_TITLES[shift.shift_group] || shift.shift_group));
-  header.appendChild(el("span", "cap-badge" + (warn ? " warn" : ""), badgeText));
+  header.appendChild(el("span", "shift-name", titleText));
+
+  const rightHeader = el("div");
+  rightHeader.style.display = "flex";
+  rightHeader.style.alignItems = "center";
+  rightHeader.style.gap = "6px";
+  rightHeader.appendChild(el("span", "cap-badge" + (warn ? " warn" : ""), badgeText));
+
+  if (isCustom && isReceptionOrAdmin && shift.slots[0]) {
+    const delSlotBtn = el("button", "mini-btn red", "🗑 Удалить рейс");
+    delSlotBtn.onclick = function() { deleteCustomSlot(shift.slots[0].id); };
+    rightHeader.appendChild(delSlotBtn);
+  }
+  header.appendChild(rightHeader);
   card.appendChild(header);
+
 
   const reqs = ((state.schedule && state.schedule.yago_requests) || []).filter(r => r.shift_group === shift.shift_group);
   reqs.forEach(req => {
@@ -1322,6 +1347,61 @@ async function installPwaApp() {
     if (btn) btn.style.display = "none";
   }
   deferredInstallPrompt = null;
+}
+
+function openCustomSlotModal() {
+  document.getElementById("csDate").value = state.selectedDate;
+  document.getElementById("csTime").value = "08:30";
+  document.getElementById("csDirection").value = "";
+  document.getElementById("csPassenger").value = "";
+  openModal("customSlotModal");
+}
+
+async function submitCustomSlot() {
+  const ride_date = document.getElementById("csDate").value;
+  const departure_time = document.getElementById("csTime").value.trim();
+  const direction = document.getElementById("csDirection").value.trim();
+  const passenger_name = document.getElementById("csPassenger").value.trim();
+
+  if (!ride_date || !departure_time || !direction) {
+    alert("Укажите дату, время выезда и маршрут");
+    return;
+  }
+
+  const res = await fetch("/api/admin/slots", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({
+      ride_date,
+      departure_time,
+      direction,
+      passenger_name: passenger_name || null,
+      device_token: state.deviceToken
+    })
+  });
+
+  if (!res.ok) {
+    alert("Ошибка создания доп. рейса: HTTP " + res.status);
+    return;
+  }
+
+  closeModal("customSlotModal");
+  state.selectedDate = ride_date;
+  renderDateBar();
+  await loadSchedule();
+}
+
+async function deleteCustomSlot(slotId) {
+  if (!confirm("Удалить этот дополнительный рейс вместе со всеми записями в нём?")) return;
+  const res = await fetch("/api/admin/slots/" + slotId, {
+    method: "DELETE",
+    headers: authHeaders()
+  });
+  if (res.ok) {
+    await loadSchedule();
+  } else {
+    alert("Не удалось удалить рейс");
+  }
 }
 
 init();
