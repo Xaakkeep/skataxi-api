@@ -181,13 +181,14 @@
   </div>
 </div>
 
-<div id="apkModal" class="modal-backdrop">
+<div id="apkModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('apkModal')">
   <div class="modal">
     <h3>📲 Приложение SKA Taxi для Android</h3>
-    <p>Нативный Android-клиент с уведомлениями «Водитель на месте» и звонком водителю в один клик сейчас в финальной сборке.</p>
-    <p style="color:var(--amber);">Пока можно пользоваться этой веб-версией — откройте сайт в Chrome и нажмите «Добавить на главный экран».</p>
-    <div class="modal-actions">
+    <p>Нативный клиент с быстрым входом, живым расписанием и уведомлениями <b>«Назначена машина»</b> и <b>«Водитель на месте»</b>.</p>
+    <p style="font-size:12.5px; color:var(--muted);">После скачивания откройте файл <b>SKA-Taxi.apk</b> в шторке уведомлений и при запросе разрешите установку из браузера.</p>
+    <div class="modal-actions" style="justify-content:space-between; align-items:center;">
       <button class="pill-btn" onclick="closeModal('apkModal')">Закрыть</button>
+      <a href="/app-release.apk" download="SKA-Taxi.apk" class="book-btn" style="text-decoration:none; padding:8px 16px;" onclick="closeModal('apkModal')">⬇️ Скачать APK</a>
     </div>
   </div>
 </div>
