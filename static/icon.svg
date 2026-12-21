@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Фон -->
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="92"
+        fill="none" stroke="url(#accent)" stroke-width="10" opacity="0.5"/>
+
+  <!-- Кузов микроавтобуса -->
+  <rect x="96" y="156" width="320" height="156" rx="32" fill="url(#accent)"/>
+
+  <!-- Окна -->
+  <rect x="118" y="178" width="84" height="54" rx="12" fill="#0f172a"/>
+  <rect x="214" y="178" width="84" height="54" rx="12" fill="#0f172a"/>
+  <rect x="310" y="178" width="84" height="54" rx="12" fill="#0f172a"/>
+
+  <!-- Шашечки такси (подняты выше колёс) -->
+  <rect x="136" y="236" width="24" height="16" fill="#fbbf24"/>
+  <rect x="160" y="252" width="24" height="16" fill="#fbbf24"/>
+  <rect x="184" y="236" width="24" height="16" fill="#fbbf24"/>
+  <rect x="208" y="252" width="24" height="16" fill="#fbbf24"/>
+
+  <!-- Колёса -->
+  <circle cx="164" cy="316" r="32" fill="#0f172a" stroke="#f8fafc" stroke-width="10"/>
+  <circle cx="348" cy="316" r="32" fill="#0f172a" stroke="#f8fafc" stroke-width="10"/>
+
+  <!-- Надпись SKA TAXI -->
+  <text x="256" y="422" text-anchor="middle"
+        font-family="system-ui, -apple-system, sans-serif"
+        font-weight="900" font-size="48"
+        style="letter-spacing:3px"
+        fill="#f8fafc">SKA TAXI</text>
+</svg>

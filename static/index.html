@@ -1,11 +1,19 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="SKA Taxi" />
+  <meta name="theme-color" content="#0b1120" />
+
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="manifest" href="/manifest.json" />
+  
   <link rel="stylesheet" href="/style.css" />
   <meta name="color-scheme" content="dark light" />
   <title>SKA Taxi — Развозка</title>
@@ -24,6 +32,7 @@
       <button class="pill-btn" onclick="openModal('apkModal')">📲 Android APK</button>
     </div>
     <div class="controls">
+      <button id="pwaInstallBtn" class="pill-btn green" style="display:none" onclick="installPwaApp()">📲 На экран</button>
       <button class="pill-btn" onclick="openNameModal()">👤 <span id="userNameLabel">Указать фамилию</span> ✎</button>
       <button id="logsBtn" class="pill-btn super" style="display:none" onclick="openLogsModal()">📊 Журнал</button>
       <button id="employeesAdminBtn" class="pill-btn super" style="display:none;" onclick="openEmployeesModal()">👥 Сотрудники</button>

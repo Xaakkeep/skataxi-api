@@ -1300,4 +1300,28 @@ async function downloadLogsCsv() {
   URL.revokeObjectURL(url);
 }
 
+let deferredInstallPrompt = null;
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const btn = document.getElementById("pwaInstallBtn");
+  if (btn) btn.style.display = "inline-block";
+});
+
+async function installPwaApp() {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  const { outcome } = await deferredInstallPrompt.userChoice;
+  if (outcome === "accepted") {
+    const btn = document.getElementById("pwaInstallBtn");
+    if (btn) btn.style.display = "none";
+  }
+  deferredInstallPrompt = null;
+}
+
 init();
