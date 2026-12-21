@@ -15,11 +15,13 @@ use std::{collections::BTreeMap, env, sync::Arc};
 use tokio::sync::broadcast;
 use tower_http::{cors::CorsLayer, services::ServeDir};
 use uuid::Uuid;
+mod fcm;
 
 struct AppState {
     db: PgPool,
     master_pin: String,
     tx: broadcast::Sender<String>,
+    fcm: Arc<fcm::FcmSender>,
 }
 
 #[derive(Clone, Serialize)]
@@ -235,6 +237,7 @@ struct LogsResponse {
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
+    
 
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let master_pin = env::var("ADMIN_PIN").unwrap_or_else(|_| "change_me".to_string());
@@ -266,6 +269,7 @@ async fn main() {
         db: pool,
         master_pin,
         tx,
+        fcm: fcm::FcmSender::from_env(),
     });
 
     let app = Router::new()
@@ -284,6 +288,7 @@ async fn main() {
                 Json(serde_json::json!({ "version": short }))
             }),
         )
+        .route("/api/fcm/register", post(register_fcm_token))
         .route("/api/auth/verify-pin", post(verify_pin))
         .route("/api/schedule", get(get_schedule))
         .route("/api/bookings", post(create_booking))
@@ -1271,6 +1276,16 @@ async fn assign_vehicle(
         .await;
     }
 
+    let fcm_clone = state.fcm.clone();
+    let db_clone = state.db.clone();
+    let slot_id_copy = payload.slot_id;
+    let push_body = format!("{} {}", title, details).trim().to_string();
+    tokio::spawn(async move {
+        fcm_clone
+            .notify_slot_passengers(&db_clone, slot_id_copy, "🚗 Назначена машина", &push_body)
+            .await;
+    });
+
     let _ = state.tx.send("updated".to_string());
     Ok(StatusCode::CREATED)
 }
@@ -1295,9 +1310,30 @@ async fn update_vehicle_status(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    if payload.status == "arrived" {
+        if let Ok(Some((slot_id, title, park_note))) = sqlx::query_as::<_, (i32, String, String)>(
+            "SELECT slot_id, title, parking_note FROM assigned_vehicles WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        {
+            let fcm_clone = state.fcm.clone();
+            let db_clone = state.db.clone();
+            let place = if park_note.is_empty() { "На посадке".to_string() } else { park_note };
+            let body = format!("{} · {}", title, place);
+            tokio::spawn(async move {
+                fcm_clone
+                    .notify_slot_passengers(&db_clone, slot_id, "📍 Водитель на месте!", &body)
+                    .await;
+            });
+        }
+    }
+
     let _ = state.tx.send(format!("vehicle_status:{}", payload.status));
     Ok(StatusCode::OK)
 }
+
 
 async fn remove_vehicle(
     State(state): State<Arc<AppState>>,
@@ -1644,3 +1680,37 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         }
     }
 }
+
+#[derive(Deserialize)]
+struct RegisterFcmReq {
+    fcm_token: String,
+    device_token: Uuid,
+    employee_id: Option<i32>,
+}
+
+async fn register_fcm_token(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<RegisterFcmReq>,
+) -> Result<StatusCode, StatusCode> {
+    let tok = payload.fcm_token.trim();
+    if tok.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sqlx::query(
+        "INSERT INTO fcm_tokens (fcm_token, device_token, employee_id, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (fcm_token) DO UPDATE
+         SET device_token = EXCLUDED.device_token,
+             employee_id = COALESCE(EXCLUDED.employee_id, fcm_tokens.employee_id),
+             updated_at = NOW()",
+    )
+    .bind(tok)
+    .bind(payload.device_token)
+    .bind(payload.employee_id)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(StatusCode::OK)
+}
+
