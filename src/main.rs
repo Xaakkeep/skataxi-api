@@ -1752,7 +1752,8 @@ async fn create_custom_slot(
     let period = if dep_time.hour() < 13 { "morning" } else { "evening" };
     // Сортируем по минутам с начала суток (от 0 до 1440), чтобы кастомный рейс встал точно по времени
     let sort_order = (dep_time.hour() * 60 + dep_time.minute()) as i32;
-    let shift_group = format!("custom_{}", Uuid::new_v4().simple());
+    let uid_short: String = Uuid::new_v4().simple().to_string().chars().take(16).collect();
+    let shift_group = format!("custom_{}", uid_short);
 
     let (slot_id,): (i32,) = sqlx::query_as(
         "INSERT INTO slots (ride_date, shift_group, period, departure_time, direction, sort_order)
