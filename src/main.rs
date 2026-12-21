@@ -981,10 +981,16 @@ async fn create_booking(
         payload.device_token
     };
 
-    let emp_to_save = if is_reception_or_admin {
+        let emp_to_save = if is_reception_or_admin {
         None
     } else {
         valid_emp_id
+    };
+
+    let final_display_text = if is_reception_or_admin && !text.ends_with("[R]") {
+        format!("{} [R]", text)
+    } else {
+        text.to_string()
     };
 
     sqlx::query(
@@ -992,7 +998,7 @@ async fn create_booking(
          VALUES ($1, $2, $3, $4)",
     )
     .bind(payload.slot_id)
-    .bind(text)
+    .bind(&final_display_text)
     .bind(token_to_save)
     .bind(emp_to_save)
     .execute(&state.db)
@@ -1773,17 +1779,23 @@ async fn create_custom_slot(
     if let Some(ref p_name) = payload.passenger_name {
         let trimmed = p_name.trim();
         if !trimmed.is_empty() {
+            let final_name = if trimmed.ends_with("[R]") {
+                trimmed.to_string()
+            } else {
+                format!("{} [R]", trimmed)
+            };
             let tok = payload.device_token.unwrap_or_else(Uuid::new_v4);
             let _ = sqlx::query(
                 "INSERT INTO bookings (slot_id, display_text, device_token) VALUES ($1, $2, $3)",
             )
             .bind(slot_id)
-            .bind(trimmed)
+            .bind(&final_name)
             .bind(tok)
             .execute(&state.db)
             .await;
         }
     }
+
 
     let _ = state.tx.send("updated".to_string());
     Ok(StatusCode::CREATED)

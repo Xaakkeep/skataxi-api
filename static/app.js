@@ -382,7 +382,18 @@ function buildShiftCard(shift) {
 
         const textWrap = el("span");
         textWrap.appendChild(document.createTextNode((idx + 1) + ". "));
-        textWrap.appendChild(el("b", "", b.display_text));
+                const isReceptionAdded = b.display_text.endsWith(" [R]");
+        const cleanName = isReceptionAdded ? b.display_text.slice(0, -4) : b.display_text;
+        textWrap.appendChild(el("b", "", cleanName));
+        if (isReceptionAdded) {
+          const rBadge = el("span", "yago-badge", "R");
+          rBadge.title = "Записан через ресепшен";
+          rBadge.style.background = "rgba(56,189,248,0.18)";
+          rBadge.style.color = "var(--accent)";
+          rBadge.style.borderColor = "rgba(56,189,248,0.45)";
+          textWrap.appendChild(rBadge);
+        }
+
 
         if (b.booked_at) {
           textWrap.appendChild(el("span", "edit-hint", " · " + b.booked_at));
