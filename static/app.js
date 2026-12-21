@@ -1340,7 +1340,7 @@ async function downloadLogsCsv() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `skataxi_report_${formatLocalDate(new Date())}.csv`;
+  a.download = "skataxi_logs_" + new Date().toISOString().slice(0, 10) + ".xlsx";
   a.click();
   URL.revokeObjectURL(url);
 }

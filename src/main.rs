@@ -203,7 +203,7 @@ struct LogFilterQuery {
     date_to: Option<NaiveDate>,
     event_type: Option<String>,
     driver_name: Option<String>,
-    pin: Option<String>,
+    
 }
 
 #[derive(Serialize, FromRow)]
@@ -1617,70 +1617,166 @@ async fn export_logs_csv(
     headers: HeaderMap,
     Query(q): Query<LogFilterQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let session = match resolve_auth(&state, &headers).await {
-        Ok(s) => s,
-        Err(_) => {
-            let pin = q.pin.as_deref().unwrap_or("");
-            resolve_auth_by_pin(&state, pin).await?
-        }
-    };
-
+    let session = resolve_auth(&state, &headers).await?;
     if session.role != "superadmin" && session.role != "reception" {
         return Err(StatusCode::FORBIDDEN);
     }
 
-    let logs = fetch_filtered_logs(&state.db, &q).await?;
+    let rows = fetch_filtered_logs(&state.db, &q)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let mut csv = String::from("\u{FEFF}ID;Дата рейса;Время;Направление;Событие;Водитель / Такси;Автомобиль;Сотрудник;Пассажиров;Список пассажиров;Мин. до выезда;Штраф;Кто зафиксировал;Примечание;Дата и время записи\r\n");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    let _ = ws.set_name("Журнал SKA Taxi");
+    ws.set_freeze_panes(1, 0).ok();
 
-    for r in logs {
+    let header_fmt = rust_xlsxwriter::Format::new()
+        .set_bold()
+        .set_font_color(rust_xlsxwriter::Color::White)
+        .set_background_color(rust_xlsxwriter::Color::RGB(0x0F172A))
+        .set_align(rust_xlsxwriter::FormatAlign::Center)
+        .set_align(rust_xlsxwriter::FormatAlign::VerticalCenter)
+        .set_border(rust_xlsxwriter::FormatBorder::Thin);
+
+    let cell_fmt = rust_xlsxwriter::Format::new()
+        .set_border(rust_xlsxwriter::FormatBorder::Thin)
+        .set_border_color(rust_xlsxwriter::Color::RGB(0xCBD5E1))
+        .set_align(rust_xlsxwriter::FormatAlign::VerticalCenter);
+
+    let center_fmt = cell_fmt
+        .clone()
+        .set_align(rust_xlsxwriter::FormatAlign::Center);
+
+    let penalty_fmt = center_fmt
+        .clone()
+        .set_bold()
+        .set_font_color(rust_xlsxwriter::Color::RGB(0xB91C1C))
+        .set_background_color(rust_xlsxwriter::Color::RGB(0xFEE2E2));
+
+    let yago_fmt = cell_fmt
+        .clone()
+        .set_background_color(rust_xlsxwriter::Color::RGB(0xFEF3C7));
+
+    let total_fmt = rust_xlsxwriter::Format::new()
+        .set_bold()
+        .set_background_color(rust_xlsxwriter::Color::RGB(0xE2E8F0))
+        .set_border(rust_xlsxwriter::FormatBorder::Thin);
+
+    let titles = [
+        "ID",
+        "Дата рейса",
+        "Время",
+        "Направление",
+        "Событие",
+        "Водитель",
+        "Автомобиль",
+        "Сотрудник",
+        "Пассажиров",
+        "Список пассажиров",
+        "Мин. до выезда",
+        "Штраф",
+        "Кто зафиксировал",
+        "Примечание",
+        "Дата и время записи",
+    ];
+
+    let _ = ws.set_row_height(0, 26);
+    for (col, title) in titles.iter().enumerate() {
+        let _ = ws.write_string_with_format(0, col as u16, *title, &header_fmt);
+    }
+
+    let mut total_passengers: i64 = 0;
+
+    for (idx, r) in rows.iter().enumerate() {
+        let row_num = (idx + 1) as u32;
+        let _ = ws.set_row_height(row_num, 20);
+
         let ev_label = match r.event_type.as_str() {
             "driver_trip" => "Рейс штатного водителя",
             "yago_taxi" => "Вызов Яндекс Такси",
             "yago_request" => "Запрос 2-й машины Ya.Go",
-            "late_cancel" => "Поздняя отмена (< 1 ч)",
+            "late_cancel" => "Поздняя отмена (<1 ч)",
             "no_show" => "Неявка на посадку",
             other => other,
         };
-        let created_local = r.created_at.with_timezone(&Local).format("%d.%m.%Y %H:%M:%S");
-        let ride_fmt = r.ride_date.format("%d.%m.%Y");
-        let penalty_str = if r.is_penalty { "ДА" } else { "Нет" };
-        let mins_str = r
-            .minutes_before_departure
-            .map(|m| m.to_string())
-            .unwrap_or_default();
 
-        let line = format!(
-            "{};{};{};\"{}\";\"{}\";\"{}\";\"{}\";\"{}\";{};\"{}\";{};{};\"{}\";\"{}\";{}\r\n",
-            r.id,
-            ride_fmt,
-            r.slot_time,
-            r.direction.replace('"', "\"\""),
-            ev_label,
-            r.driver_name.unwrap_or_default().replace('"', "\"\""),
-            r.vehicle_info.unwrap_or_default().replace('"', "\"\""),
-            r.employee_name.unwrap_or_default().replace('"', "\"\""),
-            r.passengers_count,
-            r.passengers_list.unwrap_or_default().replace('"', "\"\""),
-            mins_str,
-            penalty_str,
-            r.recorded_by.replace('"', "\"\""),
-            r.notes.unwrap_or_default().replace('"', "\"\""),
-            created_local
+        let row_style = if r.is_penalty {
+            &penalty_fmt
+        } else if r.event_type == "yago_taxi" {
+            &yago_fmt
+        } else {
+            &cell_fmt
+        };
+
+        let center_style = if r.is_penalty { &penalty_fmt } else { &center_fmt };
+
+        total_passengers += r.passengers_count as i64;
+
+        let _ = ws.write_number_with_format(row_num, 0, r.id as f64, center_style);
+        let _ = ws.write_string_with_format(row_num, 1, r.ride_date.format("%d.%m.%Y").to_string(), center_style);
+        let _ = ws.write_string_with_format(row_num, 2, &r.slot_time, center_style);
+        let _ = ws.write_string_with_format(row_num, 3, &r.direction, row_style);
+        let _ = ws.write_string_with_format(row_num, 4, ev_label, row_style);
+        let _ = ws.write_string_with_format(row_num, 5, r.driver_name.as_deref().unwrap_or(""), row_style);
+        let _ = ws.write_string_with_format(row_num, 6, r.vehicle_info.as_deref().unwrap_or(""), row_style);
+        let _ = ws.write_string_with_format(row_num, 7, r.employee_name.as_deref().unwrap_or(""), row_style);
+        let _ = ws.write_number_with_format(row_num, 8, r.passengers_count as f64, center_style);
+        let _ = ws.write_string_with_format(row_num, 9, r.passengers_list.as_deref().unwrap_or(""), row_style);
+
+        if let Some(m) = r.minutes_before_departure {
+            let _ = ws.write_number_with_format(row_num, 10, m as f64, center_style);
+        } else {
+            let _ = ws.write_string_with_format(row_num, 10, "", center_style);
+        }
+
+        let _ = ws.write_string_with_format(
+            row_num,
+            11,
+            if r.is_penalty { "ДА" } else { "Нет" },
+            if r.is_penalty { &penalty_fmt } else { &center_fmt },
         );
-        csv.push_str(&line);
+        let _ = ws.write_string_with_format(row_num, 12, &r.recorded_by, center_style);
+        let _ = ws.write_string_with_format(row_num, 13, r.notes.as_deref().unwrap_or(""), row_style);
+        let created_msk = (r.created_at + Duration::hours(3))
+            .format("%d.%m.%Y %H:%M")
+            .to_string();
+        let _ = ws.write_string_with_format(row_num, 14, created_msk, center_style);
+
     }
 
-    let resp_headers = [
-        (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-        (
-            header::CONTENT_DISPOSITION,
-            "attachment; filename=\"skataxi_journal.csv\"",
-        ),
-    ];
+    // Итоговая строка внизу таблицы
+    let last_row = (rows.len() + 1) as u32;
+    let _ = ws.set_row_height(last_row, 22);
+    for col in 0..titles.len() as u16 {
+        let _ = ws.write_string_with_format(last_row, col, "", &total_fmt);
+    }
+    let _ = ws.write_string_with_format(last_row, 1, "ИТОГО:", &total_fmt);
+    let _ = ws.write_number_with_format(last_row, 8, total_passengers as f64, &total_fmt.clone().set_align(rust_xlsxwriter::FormatAlign::Center));
 
-    Ok((resp_headers, csv))
+    // Автоширина колонок и автофильтр
+    ws.autofit();
+    let _ = ws.autofilter(0, 0, rows.len() as u32, (titles.len() - 1) as u16);
+
+    let buf = wb
+        .save_to_buffer()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"skataxi_logs.xlsx\"",
+            ),
+        ],
+        buf,
+    ))
 }
+
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_socket(socket, state))
