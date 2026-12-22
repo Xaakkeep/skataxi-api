@@ -106,8 +106,10 @@ main {
   background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px;
 }
 .vehicle-tag.arrived { border-color: var(--green); background: rgba(16, 185, 129, 0.12); }
+.vehicle-tag.departed { border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.08); opacity: 0.82; }
 .status-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; background: #334155; }
 .status-pill.arrived { background: var(--green); color: #052e16; }
+.status-pill.departed { background: #1d4ed8; color: #dbeafe; }
 
 .admin-bar {
   margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border);
@@ -118,6 +120,7 @@ main {
   padding: 5px 9px; font-size: 12px; cursor: pointer;
 }
 .mini-btn.green { background: #059669; }
+.mini-btn.departed { background: #2563eb; color: #ffffff; font-weight: 600; }
 .mini-btn.red { background: #b91c1c; }
 
 .modal-backdrop {
@@ -187,6 +190,16 @@ main {
 
 [data-theme="light"] .status-pill.arrived {
   background: var(--green);
+  color: #ffffff;
+}
+
+[data-theme="light"] .status-pill.departed {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+[data-theme="light"] .mini-btn.departed {
+  background: #2563eb;
   color: #ffffff;
 }
 

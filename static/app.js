@@ -476,7 +476,8 @@ function buildShiftCard(shift) {
       const vWrap = el("div", "vehicles-wrap");
       slot.vehicles.forEach(function(v) {
         const arrived = v.status === "arrived";
-        const vEl = el("div", "vehicle-tag" + (arrived ? " arrived" : ""));
+        const departed = v.status === "departed";
+        const vEl = el("div", "vehicle-tag" + (arrived ? " arrived" : departed ? " departed" : ""));
 
         const left = el("div");
         left.appendChild(el("b", "", "🚗 " + v.title));
@@ -488,22 +489,26 @@ function buildShiftCard(shift) {
         }
         if (v.parking_note) {
           const note = el("div", "", "📍 " + v.parking_note);
-          note.style.color = "var(--green)";
+          note.style.color = departed ? "var(--muted)" : "var(--green)";
           note.style.fontSize = "12px";
           left.appendChild(note);
         }
-        const waitNote = el("div", "", "⏱ Ожидание 3 мин. после времени выезда");
-        waitNote.style.color = "var(--amber)";
-        waitNote.style.fontSize = "11.5px";
-        waitNote.style.marginTop = "2px";
-        left.appendChild(waitNote);
+        if (!departed) {
+          const waitNote = el("div", "", "⏱ Ожидание 3 мин. после времени выезда");
+          waitNote.style.color = "var(--amber)";
+          waitNote.style.fontSize = "11.5px";
+          waitNote.style.marginTop = "2px";
+          left.appendChild(waitNote);
+        }
         vEl.appendChild(left);
 
         const right = el("div");
         right.style.display = "flex";
         right.style.alignItems = "center";
         right.style.gap = "6px";
-        right.appendChild(el("span", "status-pill" + (arrived ? " arrived" : ""), arrived ? "📍 НА МЕСТЕ" : "Назначен"));
+        const statusClass = "status-pill" + (arrived ? " arrived" : departed ? " departed" : "");
+        const statusLabel = departed ? "🏁 УЕХАЛ" : arrived ? "📍 НА МЕСТЕ" : "Назначен";
+        right.appendChild(el("span", statusClass, statusLabel));
 
         const canManageThisVehicle = isStaff && (
           state.session.role !== "driver" ||
@@ -518,10 +523,15 @@ function buildShiftCard(shift) {
             right.appendChild(editVehBtn);
           }
           if (canManageThisVehicle) {
-            if (!arrived) {
+            if (!arrived && !departed) {
               const arrBtn = el("button", "mini-btn green", "На месте");
               arrBtn.onclick = function() { markArrived(v.id); };
               right.appendChild(arrBtn);
+            }
+            if (arrived) {
+              const depBtn = el("button", "mini-btn departed", "🏁 Уехал");
+              depBtn.onclick = function() { markDeparted(v.id); };
+              right.appendChild(depBtn);
             }
             const rmBtn = el("button", "mini-btn red", "✕");
             rmBtn.onclick = function() { removeVehicle(v.id); };
@@ -705,6 +715,15 @@ async function markArrived(vehicleId) {
     method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
     body: JSON.stringify({ status: "arrived", parking_note: note.trim() })
+  });
+  loadSchedule();
+}
+
+async function markDeparted(vehicleId) {
+  await fetch("/api/admin/vehicles/" + vehicleId, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
+    body: JSON.stringify({ status: "departed" })
   });
   loadSchedule();
 }

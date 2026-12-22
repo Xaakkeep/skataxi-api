@@ -1310,21 +1310,43 @@ async fn update_vehicle_status(
     headers: HeaderMap,
     Json(payload): Json<UpdateVehicleStatusReq>,
 ) -> Result<StatusCode, StatusCode> {
-    let _session = resolve_auth(&state, &headers).await?;
+    let session = resolve_auth(&state, &headers).await?;
 
-    sqlx::query(
-        "UPDATE assigned_vehicles
-         SET status = $1, parking_note = COALESCE($2, parking_note), updated_at = NOW()
-         WHERE id = $3",
-    )
-    .bind(&payload.status)
-    .bind(&payload.parking_note)
-    .bind(id)
-    .execute(&state.db)
-    .await
+    if !matches!(payload.status.as_str(), "assigned" | "arrived" | "departed") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let res = if session.role == "driver" {
+        sqlx::query(
+            "UPDATE assigned_vehicles
+             SET status = $1, parking_note = COALESCE($2, parking_note), updated_at = NOW()
+             WHERE id = $3 AND title LIKE $4",
+        )
+        .bind(&payload.status)
+        .bind(&payload.parking_note)
+        .bind(id)
+        .bind(format!("{} ·%", session.name))
+        .execute(&state.db)
+        .await
+    } else {
+        sqlx::query(
+            "UPDATE assigned_vehicles
+             SET status = $1, parking_note = COALESCE($2, parking_note), updated_at = NOW()
+             WHERE id = $3",
+        )
+        .bind(&payload.status)
+        .bind(&payload.parking_note)
+        .bind(id)
+        .execute(&state.db)
+        .await
+    }
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    if payload.status == "arrived" {
+    if res.rows_affected() == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    if payload.status == "arrived" || payload.status == "departed" {
         if let Ok(Some((slot_id, title, park_note))) = sqlx::query_as::<_, (i32, String, String)>(
             "SELECT slot_id, title, parking_note FROM assigned_vehicles WHERE id = $1",
         )
@@ -1334,11 +1356,19 @@ async fn update_vehicle_status(
         {
             let fcm_clone = state.fcm.clone();
             let db_clone = state.db.clone();
-            let place = if park_note.is_empty() { "На посадке".to_string() } else { park_note };
-            let body = format!("{} · {}", title, place);
+            let (push_title, push_body) = if payload.status == "arrived" {
+                let place = if park_note.is_empty() {
+                    "На посадке".to_string()
+                } else {
+                    park_note
+                };
+                ("📍 Водитель на месте!", format!("{} · {}", title, place))
+            } else {
+                ("🏁 Машина отправилась", title)
+            };
             tokio::spawn(async move {
                 fcm_clone
-                    .notify_slot_passengers(&db_clone, slot_id, "📍 Водитель на месте!", &body)
+                    .notify_slot_passengers(&db_clone, slot_id, push_title, &push_body)
                     .await;
             });
         }
