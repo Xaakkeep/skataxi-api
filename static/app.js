@@ -507,7 +507,9 @@ function buildShiftCard(shift) {
         right.style.alignItems = "center";
         right.style.gap = "6px";
         const statusClass = "status-pill" + (arrived ? " arrived" : departed ? " departed" : "");
-        const statusLabel = departed ? "🏁 УЕХАЛ" : arrived ? "📍 НА МЕСТЕ" : "Назначен";
+        const statusLabel = departed
+          ? ("🚀 УЕХАЛ" + (v.updated_at_fmt ? " · " + v.updated_at_fmt : ""))
+          : arrived ? "📍 НА МЕСТЕ" : "Назначен";
         right.appendChild(el("span", statusClass, statusLabel));
 
         const canManageThisVehicle = isStaff && (
@@ -709,12 +711,10 @@ function assignYandex(slotId) {
 }
 
 async function markArrived(vehicleId) {
-  const note = prompt("Уточнение по парковке (необязательно):", "На остановке");
-  if (note === null) return;
   await fetch("/api/admin/vehicles/" + vehicleId, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Admin-Pin": state.adminPin },
-    body: JSON.stringify({ status: "arrived", parking_note: note.trim() })
+    body: JSON.stringify({ status: "arrived" })
   });
   loadSchedule();
 }

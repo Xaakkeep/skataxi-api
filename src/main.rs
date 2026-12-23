@@ -140,6 +140,7 @@ struct VehicleDto {
     details: String,
     status: String,
     parking_note: String,
+    updated_at_fmt: String,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +225,7 @@ struct TripLogDto {
     recorded_by: String,
     notes: Option<String>,
     created_at: DateTime<Utc>,
+    departed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize)]
@@ -818,7 +820,8 @@ async fn get_schedule(
         .unwrap_or_default();
 
         let vehicles: Vec<VehicleDto> = sqlx::query_as(
-            "SELECT id, driver_type, title, details, status, parking_note
+            "SELECT id, driver_type, title, details, status, parking_note,
+                    TO_CHAR(updated_at AT TIME ZONE 'Europe/Moscow', 'HH24:MI') AS updated_at_fmt
              FROM assigned_vehicles WHERE slot_id = $1 ORDER BY id ASC",
         )
         .bind(row.id)
@@ -1346,6 +1349,58 @@ async fn update_vehicle_status(
         return Err(StatusCode::FORBIDDEN);
     }
 
+    if payload.status == "departed" {
+        if let Ok(Some((ride_date, shift_group, dep_time, direction, driver_type, title))) =
+            sqlx::query_as::<_, (NaiveDate, String, NaiveTime, String, String, String)>(
+                "SELECT s.ride_date, s.shift_group, s.departure_time, s.direction, v.driver_type, v.title
+                 FROM assigned_vehicles v
+                 JOIN slots s ON v.slot_id = s.id
+                 WHERE v.id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+        {
+            if driver_type == "driver" {
+                let _ = sqlx::query(
+                    "UPDATE assigned_vehicles
+                     SET status = 'departed', updated_at = NOW()
+                     WHERE id <> $1 AND driver_type = 'driver' AND title = $2
+                       AND slot_id IN (SELECT id FROM slots WHERE ride_date = $3 AND shift_group = $4)",
+                )
+                .bind(id)
+                .bind(&title)
+                .bind(ride_date)
+                .bind(&shift_group)
+                .execute(&state.db)
+                .await;
+
+                let _ = sqlx::query(
+                    "UPDATE trip_logs SET departed_at = NOW()
+                     WHERE ride_date = $1 AND shift_group = $2 AND event_type = 'driver_trip'
+                       AND vehicle_info LIKE $3 AND departed_at IS NULL",
+                )
+                .bind(ride_date)
+                .bind(&shift_group)
+                .bind(format!("{}%", title))
+                .execute(&state.db)
+                .await;
+            } else {
+                let _ = sqlx::query(
+                    "UPDATE trip_logs SET departed_at = NOW()
+                     WHERE ride_date = $1 AND shift_group = $2 AND slot_time = $3 AND direction = $4
+                       AND event_type = 'yago_taxi' AND departed_at IS NULL",
+                )
+                .bind(ride_date)
+                .bind(&shift_group)
+                .bind(dep_time.format("%H:%M").to_string())
+                .bind(&direction)
+                .execute(&state.db)
+                .await;
+            }
+        }
+    }
+
     if payload.status == "arrived" || payload.status == "departed" {
         if let Ok(Some((slot_id, title, park_note))) = sqlx::query_as::<_, (i32, String, String)>(
             "SELECT slot_id, title, parking_note FROM assigned_vehicles WHERE id = $1",
@@ -1709,6 +1764,7 @@ async fn export_logs_csv(
         "Кто зафиксировал",
         "Примечание",
         "Дата и время записи",
+        "Уехал",
     ];
 
     let _ = ws.set_row_height(0, 26);
@@ -1772,6 +1828,12 @@ async fn export_logs_csv(
             .format("%d.%m.%Y %H:%M")
             .to_string();
         let _ = ws.write_string_with_format(row_num, 14, created_msk, center_style);
+
+        let departed_msk = r
+            .departed_at
+            .map(|dt| (dt + Duration::hours(3)).format("%d.%m.%Y %H:%M").to_string())
+            .unwrap_or_default();
+        let _ = ws.write_string_with_format(row_num, 15, departed_msk, center_style);
 
     }
 
