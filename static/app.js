@@ -85,7 +85,6 @@ async function loadAppVersion() {
   } catch (_) {}
 }
 
-
 async function restoreSession(pin) {
   try {
     const res = await fetch("/api/auth/verify-pin", {
@@ -140,7 +139,6 @@ function closeAdminDrawer() {
   if (dr) dr.classList.remove("open");
 }
 
-
 function getShiftLockInfo(shiftGroup) {
   const now = new Date();
   const todayStr = formatLocalDate(now);
@@ -174,7 +172,6 @@ function getShiftLockInfo(shiftGroup) {
   return { closed: false, reason: "" };
 }
 
-
 function renderDateBar() {
   const bar = document.getElementById("dateBar");
   bar.innerHTML = "";
@@ -194,7 +191,6 @@ function renderDateBar() {
     bar.appendChild(btn);
   }
 }
-
 
 function switchMobileTab(tab) {
   state.mobileTab = tab;
@@ -244,7 +240,6 @@ async function loadSchedule() {
   }
 }
 
-
 function buildShiftCard(shift) {
   const isStaff = Boolean(state.session);
   const role = state.session ? state.session.role : "";
@@ -282,7 +277,6 @@ function buildShiftCard(shift) {
   }
   header.appendChild(rightHeader);
   card.appendChild(header);
-
 
   const reqs = ((state.schedule && state.schedule.yago_requests) || []).filter(r => r.shift_group === shift.shift_group);
   reqs.forEach(req => {
@@ -382,7 +376,7 @@ function buildShiftCard(shift) {
 
         const textWrap = el("span");
         textWrap.appendChild(document.createTextNode((idx + 1) + ". "));
-                const isReceptionAdded = b.display_text.endsWith(" [R]");
+        const isReceptionAdded = b.display_text.endsWith(" [R]");
         const cleanName = isReceptionAdded ? b.display_text.slice(0, -4) : b.display_text;
         textWrap.appendChild(el("b", "", cleanName));
         if (isReceptionAdded) {
@@ -394,15 +388,9 @@ function buildShiftCard(shift) {
           textWrap.appendChild(rBadge);
         }
 
-
         if (b.booked_at) {
           textWrap.appendChild(el("span", "edit-hint", " · " + b.booked_at));
         }
-
-        const isMyYandexSmsInSlot = slot.bookings.some(function(bk) {
-          const mine = (state.employeeId && bk.employee_id === state.employeeId) || (bk.device_token === state.deviceToken);
-          return mine && bk.has_yandex_sms;
-        });
 
         if (b.has_yandex_sms) {
           textWrap.appendChild(el("span", "yago-badge", "🚕 Ya.Go СМС"));
@@ -463,7 +451,6 @@ function buildShiftCard(shift) {
           rightActions.appendChild(del);
         }
 
-
         if (rightActions.children.length > 0) {
           li.appendChild(rightActions);
         }
@@ -471,6 +458,13 @@ function buildShiftCard(shift) {
       });
     }
     box.appendChild(list);
+
+    // === ИСПРАВЛЕНИЕ: isMyYandexSmsInSlot объявлена на уровне слота ===
+    const isMyYandexSmsInSlot = slot.bookings.some(function(bk) {
+      const mine = (state.employeeId && bk.employee_id === state.employeeId)
+                || (bk.device_token === state.deviceToken);
+      return mine && bk.has_yandex_sms;
+    });
 
     if (slot.vehicles.length > 0) {
       const vWrap = el("div", "vehicles-wrap");
@@ -702,7 +696,6 @@ function assignYandexBoth(slots) {
   if (info === null) return;
   assignShiftBoth(slots, null, info.trim());
 }
-
 
 function assignYandex(slotId) {
   const info = prompt("Введите номер машины Яндекс Такси:", "");
@@ -975,7 +968,6 @@ async function editStaffItem(item) {
   await loadSchedule();
 }
 
-
 async function addStaff() {
   const role = document.getElementById("staffRoleSelect").value;
   const name = document.getElementById("staffNameInput").value.trim();
@@ -1017,7 +1009,6 @@ function closeModal(id) {
 function openModal(id) {
   document.getElementById(id).classList.add("open");
 }
-
 
 function connectWebSocket() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -1062,7 +1053,6 @@ async function editVehicleDetails(vehicleId, currentDetails) {
     alert("Ошибка сети: " + e.message);
   }
 }
-
 
 let manualModalShifts = [];
 
