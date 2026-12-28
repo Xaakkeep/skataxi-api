@@ -23,7 +23,9 @@ pub async fn send_web_push(
         },
     };
 
-    let mut builder = WebPushMessageBuilder::new(&subscription_info)?;
+    // 1. new() НЕ возвращает Result — убираем ?
+    let mut builder = WebPushMessageBuilder::new(&subscription_info);
+
     let payload = serde_json::json!({
         "title": title,
         "body": body,
@@ -33,11 +35,17 @@ pub async fn send_web_push(
     builder.set_payload(ContentEncoding::Aes128Gcm, payload.as_bytes());
 
     let private_key = env::var("VAPID_PRIVATE_KEY")?;
-    let sig =
-        VapidSignatureBuilder::from_base64(private_key.as_str(), base64::URL_SAFE_NO_PAD, &subscription_info)?.build()?;
+    // 2. URL_SAFE_NO_PAD — из web_push, а не из base64
+    let sig = VapidSignatureBuilder::from_base64(
+        private_key.as_str(),
+        web_push::URL_SAFE_NO_PAD,
+        &subscription_info,
+    )?
+    .build()?;
     builder.set_vapid_signature(sig);
 
-    let client = HyperWebPushClient::new()?;
+    // 3. В 0.10.4 клиент — IsahcWebPushClient
+    let client = IsahcWebPushClient::new()?;
     client.send(builder.build()?).await?;
     Ok(())
 }
