@@ -137,8 +137,8 @@ function updateHeaderUI() {
     if (drawerBtn) drawerBtn.style.display = "none";
     if (drawerStaffBtn) drawerStaffBtn.style.display = "none";
     closeAdminDrawer();
-    updateStickyOffset();
   }
+  updateStickyOffset();
 }
 
 function openAdminDrawer() {
