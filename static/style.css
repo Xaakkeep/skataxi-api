@@ -29,10 +29,19 @@ header {
 .pill-btn.super { border-color: #a855f7; color: #d8b4fe; background: rgba(168, 85, 247, 0.14); }
 
 .date-bar {
-  max-width: 1200px; margin: 14px auto 0; padding: 0 16px;
+  max-width: 1200px; margin: 8px auto 0; padding: 0 16px;
   display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none;
 }
 .date-bar::-webkit-scrollbar { display: none; }
+
+.sticky-nav {
+  position: sticky;
+  top: var(--header-h, 64px);
+  z-index: 15;
+  background: var(--bg);
+  padding-bottom: 6px;
+}
+
 .date-chip {
   background: var(--card); border: 1px solid var(--border); color: var(--muted);
   padding: 8px 14px; border-radius: 12px; font-size: 13px; font-weight: 600;

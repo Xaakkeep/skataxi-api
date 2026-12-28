@@ -62,6 +62,9 @@ function showError(msg) {
 async function init() {
   initTheme();
   renderDateBar();
+  updateStickyOffset();
+  window.addEventListener("resize", updateStickyOffset);
+  window.addEventListener("orientationchange", () => setTimeout(updateStickyOffset, 150));
   if (!state.userName || !state.employeePin) {
     openNameModal();
   }
@@ -75,6 +78,13 @@ async function init() {
   if (state.userName && state.employeePin) {
     initWebPush();
   }
+}
+
+function updateStickyOffset() {
+  const header = document.querySelector("header");
+  if (!header) return;
+  const h = header.offsetHeight || 0;
+  document.documentElement.style.setProperty("--header-h", h + "px");
 }
 
 async function loadAppVersion() {
@@ -127,6 +137,7 @@ function updateHeaderUI() {
     if (drawerBtn) drawerBtn.style.display = "none";
     if (drawerStaffBtn) drawerStaffBtn.style.display = "none";
     closeAdminDrawer();
+    updateStickyOffset();
   }
 }
 
