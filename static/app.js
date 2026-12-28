@@ -133,7 +133,7 @@ function updateHeaderUI() {
     }
   } else {
     adminBtn.classList.remove("active-admin");
-    adminBtn.textContent = "🔑 Вход по PIN";
+    adminBtn.textContent = "🔑 Вход";
     if (drawerBtn) drawerBtn.style.display = "none";
     if (drawerStaffBtn) drawerStaffBtn.style.display = "none";
     closeAdminDrawer();
