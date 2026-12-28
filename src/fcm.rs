@@ -3,8 +3,44 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
+use std::env;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use web_push::*;
+
+pub async fn send_web_push(
+    endpoint: &str,
+    p256dh: &str,
+    auth: &str,
+    title: &str,
+    body: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let subscription_info = SubscriptionInfo {
+        endpoint: endpoint.to_string(),
+        keys: SubscriptionKeys {
+            p256dh: p256dh.to_string(),
+            auth: auth.to_string(),
+        },
+    };
+
+    let mut builder = WebPushMessageBuilder::new(&subscription_info)?;
+    let payload = serde_json::json!({
+        "title": title,
+        "body": body,
+        "url": "/"
+    })
+    .to_string();
+    builder.set_payload(ContentEncoding::Aes128Gcm, payload.as_bytes());
+
+    let private_key = env::var("VAPID_PRIVATE_KEY")?;
+    let sig =
+        VapidSignatureBuilder::from_base64(private_key.as_str(), base64::URL_SAFE_NO_PAD, &subscription_info)?.build()?;
+    builder.set_vapid_signature(sig);
+
+    let client = HyperWebPushClient::new()?;
+    client.send(builder.build()?).await?;
+    Ok(())
+}
 
 #[derive(Deserialize, Clone)]
 pub struct ServiceAccountKey {
@@ -101,13 +137,35 @@ impl FcmSender {
         Some(parsed.access_token)
     }
 
-    pub async fn notify_slot_passengers(
-        &self,
-        db: &PgPool,
-        slot_id: i32,
-        title: &str,
-        body: &str,
-    ) {
+    pub async fn notify_slot_passengers(&self, db: &PgPool, slot_id: i32, title: &str, body: &str) {
+        // === 1. Web Push (работает всегда) ===
+        let web_subs: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT DISTINCT w.endpoint, w.p256dh, w.auth
+         FROM web_push_subscriptions w
+         JOIN bookings b ON (
+             (w.employee_id IS NOT NULL AND w.employee_id = b.employee_id)
+             OR w.device_token = b.device_token
+         )
+         WHERE b.slot_id = $1",
+        )
+        .bind(slot_id)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+        for (endpoint, p256dh, auth) in web_subs {
+            if let Err(e) = send_web_push(&endpoint, &p256dh, &auth, title, body).await {
+                let err_str = e.to_string();
+                tracing::warn!("web push failed: {}", err_str);
+                if err_str.contains("404") || err_str.contains("410") {
+                    let _ = sqlx::query("DELETE FROM web_push_subscriptions WHERE endpoint = $1")
+                        .bind(&endpoint)
+                        .execute(db)
+                        .await;
+                }
+            }
+        }
+
         let Some(ref sa) = self.key else { return };
         let Some(access_token) = self.get_access_token(sa).await else {
             return;

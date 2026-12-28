@@ -8,7 +8,9 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use std::{collections::BTreeMap, env, sync::Arc};
@@ -204,7 +206,6 @@ struct LogFilterQuery {
     date_to: Option<NaiveDate>,
     event_type: Option<String>,
     driver_name: Option<String>,
-    
 }
 
 #[derive(Serialize, FromRow)]
@@ -239,7 +240,6 @@ struct LogsResponse {
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
-    
 
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let master_pin = env::var("ADMIN_PIN").unwrap_or_else(|_| "change_me".to_string());
@@ -333,10 +333,21 @@ async fn main() {
             "/api/superadmin/staff/:id",
             patch(update_staff).delete(delete_staff),
         )
-
         .route("/api/admin/slots", post(create_custom_slot))
-        .route("/api/admin/slots/:id", axum::routing::delete(delete_custom_slot))
-
+        .route(
+            "/api/admin/slots/:id",
+            axum::routing::delete(delete_custom_slot),
+        )
+        .route("/api/push/subscribe", post(push_subscribe))
+        .route(
+            "/api/push/public-key",
+            get(|| async {
+                Json(serde_json::json!({
+                    "publicKey": env::var("VAPID_PUBLIC_KEY").unwrap_or_default()
+                }))
+            }),
+        )
+        
         .route("/ws", get(ws_handler))
         .fallback_service(ServeDir::new("static"))
         .layer(CorsLayer::permissive())
@@ -984,7 +995,7 @@ async fn create_booking(
         payload.device_token
     };
 
-        let emp_to_save = if is_reception_or_admin {
+    let emp_to_save = if is_reception_or_admin {
         None
     } else {
         valid_emp_id
@@ -1190,7 +1201,8 @@ async fn assign_vehicle(
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let (driver_type, title, details, driver_name_opt) = if let Some(driver_id) = payload.driver_id {
+    let (driver_type, title, details, driver_name_opt) = if let Some(driver_id) = payload.driver_id
+    {
         let row: Option<(String, String, String)> = sqlx::query_as(
             "SELECT name, car_model, plate_number FROM staff_users WHERE id = $1 AND role = 'driver'",
         )
@@ -1243,15 +1255,13 @@ async fn assign_vehicle(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    if let Ok(Some((ride_date, shift_group, dep_time, direction))) = sqlx::query_as::<
-        _,
-        (NaiveDate, String, NaiveTime, String),
-    >(
-        "SELECT ride_date, shift_group, departure_time, direction FROM slots WHERE id = $1",
-    )
-    .bind(payload.slot_id)
-    .fetch_optional(&state.db)
-    .await
+    if let Ok(Some((ride_date, shift_group, dep_time, direction))) =
+        sqlx::query_as::<_, (NaiveDate, String, NaiveTime, String)>(
+            "SELECT ride_date, shift_group, departure_time, direction FROM slots WHERE id = $1",
+        )
+        .bind(payload.slot_id)
+        .fetch_optional(&state.db)
+        .await
     {
         let passengers: Vec<(String,)> =
             sqlx::query_as("SELECT display_text FROM bookings WHERE slot_id = $1 ORDER BY id ASC")
@@ -1361,7 +1371,7 @@ async fn update_vehicle_status(
             .fetch_optional(&state.db)
             .await
         {
-            if driver_type == "driver" {
+            if driver_type == "driver" && shift_group.starts_with("evening_") {
                 let _ = sqlx::query(
                     "UPDATE assigned_vehicles
                      SET status = 'departed', updated_at = NOW()
@@ -1374,14 +1384,18 @@ async fn update_vehicle_status(
                 .bind(&shift_group)
                 .execute(&state.db)
                 .await;
+            }
 
+            if driver_type == "driver" {
                 let _ = sqlx::query(
                     "UPDATE trip_logs SET departed_at = NOW()
                      WHERE ride_date = $1 AND shift_group = $2 AND event_type = 'driver_trip'
-                       AND vehicle_info LIKE $3 AND departed_at IS NULL",
+                       AND slot_time = $3
+                       AND vehicle_info LIKE $4 AND departed_at IS NULL",
                 )
                 .bind(ride_date)
                 .bind(&shift_group)
+                .bind(dep_time.format("%H:%M").to_string())
                 .bind(format!("{}%", title))
                 .execute(&state.db)
                 .await;
@@ -1432,7 +1446,6 @@ async fn update_vehicle_status(
     let _ = state.tx.send(format!("vehicle_status:{}", payload.status));
     Ok(StatusCode::OK)
 }
-
 
 async fn remove_vehicle(
     State(state): State<Arc<AppState>>,
@@ -1560,7 +1573,11 @@ async fn create_yago_request(
     .bind(payload.ride_date)
     .bind(payload.shift_group.trim())
     .bind(&session.name)
-    .bind(format!("Запрошено машин Ya.Go: {}. {}", cars, note).trim().to_string())
+    .bind(
+        format!("Запрошено машин Ya.Go: {}. {}", cars, note)
+            .trim()
+            .to_string(),
+    )
     .execute(&state.db)
     .await;
 
@@ -1795,20 +1812,49 @@ async fn export_logs_csv(
             &cell_fmt
         };
 
-        let center_style = if r.is_penalty { &penalty_fmt } else { &center_fmt };
+        let center_style = if r.is_penalty {
+            &penalty_fmt
+        } else {
+            &center_fmt
+        };
 
         total_passengers += r.passengers_count as i64;
 
         let _ = ws.write_number_with_format(row_num, 0, r.id as f64, center_style);
-        let _ = ws.write_string_with_format(row_num, 1, r.ride_date.format("%d.%m.%Y").to_string(), center_style);
+        let _ = ws.write_string_with_format(
+            row_num,
+            1,
+            r.ride_date.format("%d.%m.%Y").to_string(),
+            center_style,
+        );
         let _ = ws.write_string_with_format(row_num, 2, &r.slot_time, center_style);
         let _ = ws.write_string_with_format(row_num, 3, &r.direction, row_style);
         let _ = ws.write_string_with_format(row_num, 4, ev_label, row_style);
-        let _ = ws.write_string_with_format(row_num, 5, r.driver_name.as_deref().unwrap_or(""), row_style);
-        let _ = ws.write_string_with_format(row_num, 6, r.vehicle_info.as_deref().unwrap_or(""), row_style);
-        let _ = ws.write_string_with_format(row_num, 7, r.employee_name.as_deref().unwrap_or(""), row_style);
+        let _ = ws.write_string_with_format(
+            row_num,
+            5,
+            r.driver_name.as_deref().unwrap_or(""),
+            row_style,
+        );
+        let _ = ws.write_string_with_format(
+            row_num,
+            6,
+            r.vehicle_info.as_deref().unwrap_or(""),
+            row_style,
+        );
+        let _ = ws.write_string_with_format(
+            row_num,
+            7,
+            r.employee_name.as_deref().unwrap_or(""),
+            row_style,
+        );
         let _ = ws.write_number_with_format(row_num, 8, r.passengers_count as f64, center_style);
-        let _ = ws.write_string_with_format(row_num, 9, r.passengers_list.as_deref().unwrap_or(""), row_style);
+        let _ = ws.write_string_with_format(
+            row_num,
+            9,
+            r.passengers_list.as_deref().unwrap_or(""),
+            row_style,
+        );
 
         if let Some(m) = r.minutes_before_departure {
             let _ = ws.write_number_with_format(row_num, 10, m as f64, center_style);
@@ -1820,10 +1866,15 @@ async fn export_logs_csv(
             row_num,
             11,
             if r.is_penalty { "ДА" } else { "Нет" },
-            if r.is_penalty { &penalty_fmt } else { &center_fmt },
+            if r.is_penalty {
+                &penalty_fmt
+            } else {
+                &center_fmt
+            },
         );
         let _ = ws.write_string_with_format(row_num, 12, &r.recorded_by, center_style);
-        let _ = ws.write_string_with_format(row_num, 13, r.notes.as_deref().unwrap_or(""), row_style);
+        let _ =
+            ws.write_string_with_format(row_num, 13, r.notes.as_deref().unwrap_or(""), row_style);
         let created_msk = (r.created_at + Duration::hours(3))
             .format("%d.%m.%Y %H:%M")
             .to_string();
@@ -1831,10 +1882,13 @@ async fn export_logs_csv(
 
         let departed_msk = r
             .departed_at
-            .map(|dt| (dt + Duration::hours(3)).format("%d.%m.%Y %H:%M").to_string())
+            .map(|dt| {
+                (dt + Duration::hours(3))
+                    .format("%d.%m.%Y %H:%M")
+                    .to_string()
+            })
             .unwrap_or_default();
         let _ = ws.write_string_with_format(row_num, 15, departed_msk, center_style);
-
     }
 
     // Итоговая строка внизу таблицы
@@ -1844,7 +1898,14 @@ async fn export_logs_csv(
         let _ = ws.write_string_with_format(last_row, col, "", &total_fmt);
     }
     let _ = ws.write_string_with_format(last_row, 1, "ИТОГО:", &total_fmt);
-    let _ = ws.write_number_with_format(last_row, 8, total_passengers as f64, &total_fmt.clone().set_align(rust_xlsxwriter::FormatAlign::Center));
+    let _ = ws.write_number_with_format(
+        last_row,
+        8,
+        total_passengers as f64,
+        &total_fmt
+            .clone()
+            .set_align(rust_xlsxwriter::FormatAlign::Center),
+    );
 
     // Автоширина колонок и автофильтр
     ws.autofit();
@@ -1868,7 +1929,6 @@ async fn export_logs_csv(
         buf,
     ))
 }
-
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_socket(socket, state))
@@ -1943,10 +2003,19 @@ async fn create_custom_slot(
     let dep_time = NaiveTime::parse_from_str(payload.departure_time.trim(), "%H:%M")
         .map_err(|_| StatusCode::BAD_REQUEST)?;
 
-    let period = if dep_time.hour() < 13 { "morning" } else { "evening" };
+    let period = if dep_time.hour() < 13 {
+        "morning"
+    } else {
+        "evening"
+    };
     // Сортируем по минутам с начала суток (от 0 до 1440), чтобы кастомный рейс встал точно по времени
     let sort_order = (dep_time.hour() * 60 + dep_time.minute()) as i32;
-    let uid_short: String = Uuid::new_v4().simple().to_string().chars().take(16).collect();
+    let uid_short: String = Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(16)
+        .collect();
     let shift_group = format!("custom_{}", uid_short);
 
     let (slot_id,): (i32,) = sqlx::query_as(
@@ -1984,7 +2053,6 @@ async fn create_custom_slot(
         }
     }
 
-
     let _ = state.tx.send("updated".to_string());
     Ok(StatusCode::CREATED)
 }
@@ -2011,4 +2079,45 @@ async fn delete_custom_slot(
     } else {
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+#[derive(Deserialize)]
+struct PushSubscribeReq {
+    subscription: serde_json::Value,
+    employee_id: Option<i32>,
+    device_token: Option<Uuid>,
+}
+
+async fn push_subscribe(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<PushSubscribeReq>,
+) -> Result<StatusCode, StatusCode> {
+    let sub = &payload.subscription;
+    let endpoint = sub["endpoint"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
+    let p256dh = sub["keys"]["p256dh"]
+        .as_str()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let auth = sub["keys"]["auth"]
+        .as_str()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+
+    sqlx::query(
+        "INSERT INTO web_push_subscriptions (endpoint, p256dh, auth, employee_id, device_token)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (endpoint) DO UPDATE SET
+           p256dh = EXCLUDED.p256dh,
+           auth = EXCLUDED.auth,
+           employee_id = COALESCE(EXCLUDED.employee_id, web_push_subscriptions.employee_id),
+           updated_at = NOW()",
+    )
+    .bind(endpoint)
+    .bind(p256dh)
+    .bind(auth)
+    .bind(payload.employee_id)
+    .bind(payload.device_token)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(StatusCode::OK)
 }
