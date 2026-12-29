@@ -184,6 +184,9 @@ struct AssignVehicleReq {
 struct UpdateVehicleStatusReq {
     status: String,
     parking_note: Option<String>,
+    employee_id: Option<i32>,
+    employee_pin: Option<String>,
+    device_token: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -1333,24 +1336,61 @@ async fn update_vehicle_status(
     headers: HeaderMap,
     Json(payload): Json<UpdateVehicleStatusReq>,
 ) -> Result<StatusCode, StatusCode> {
-    let session = resolve_auth(&state, &headers).await?;
-
     if !matches!(payload.status.as_str(), "assigned" | "arrived" | "departed") {
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let res = if session.role == "driver" {
-        sqlx::query(
-            "UPDATE assigned_vehicles
-             SET status = $1, parking_note = COALESCE($2, parking_note), updated_at = NOW()
-             WHERE id = $3 AND title LIKE $4",
+    let staff = resolve_auth(&state, &headers).await.ok();
+
+    if staff.is_none() {
+        // Не staff — можно менять статус только у Яндекс-машины, если это его Ya.Go бронь
+        let slot_row: Option<(i32,)> = sqlx::query_as(
+            "SELECT slot_id FROM assigned_vehicles WHERE id = $1 AND driver_type = 'yandex'",
         )
-        .bind(&payload.status)
-        .bind(&payload.parking_note)
         .bind(id)
-        .bind(format!("{} ·%", session.name))
-        .execute(&state.db)
+        .fetch_optional(&state.db)
         .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        let (slot_id,) = slot_row.ok_or(StatusCode::FORBIDDEN)?;
+        if !can_employee_manage_yandex(
+            &state.db,
+            slot_id,
+            payload.employee_id,
+            payload.employee_pin.as_deref(),
+            payload.device_token,
+        )
+        .await
+        {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    let res = if let Some(ref session) = staff {
+        if session.role == "driver" {
+            sqlx::query(
+                "UPDATE assigned_vehicles
+                 SET status = $1, parking_note = COALESCE($2, parking_note), updated_at = NOW()
+                 WHERE id = $3 AND title LIKE $4",
+            )
+            .bind(&payload.status)
+            .bind(&payload.parking_note)
+            .bind(id)
+            .bind(format!("{} ·%", session.name))
+            .execute(&state.db)
+            .await
+        } else {
+            sqlx::query(
+                "UPDATE assigned_vehicles
+                 SET status = $1, parking_note = COALESCE($2, parking_note), updated_at = NOW()
+                 WHERE id = $3",
+            )
+            .bind(&payload.status)
+            .bind(&payload.parking_note)
+            .bind(id)
+            .execute(&state.db)
+            .await
+        }
     } else {
         sqlx::query(
             "UPDATE assigned_vehicles
@@ -2206,7 +2246,11 @@ async fn auto_depart_yandex(
                 .await;
         });
 
-        tracing::info!("auto-departed yandex vehicle {} in slot {}", veh_id, slot_id);
+        tracing::info!(
+            "auto-departed yandex vehicle {} in slot {}",
+            veh_id,
+            slot_id
+        );
     }
 
     if changed {
