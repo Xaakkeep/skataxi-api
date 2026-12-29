@@ -2253,6 +2253,55 @@ async fn auto_depart_yandex(
         );
     }
 
+    // Случаи, когда Ya.Go СМС отмечен, но номер такси так и не вписан
+    // (нет assigned_vehicles с driver_type = 'yandex'), а выезд уже прошёл > 5 минут
+    let missing_slots: Vec<(i32, NaiveDate, String, NaiveTime, String)> = sqlx::query_as(
+        "SELECT s.id, s.ride_date, s.shift_group, s.departure_time, s.direction
+         FROM slots s
+         WHERE (s.ride_date + s.departure_time) < (NOW() AT TIME ZONE 'Europe/Moscow') - INTERVAL '5 minutes'
+           AND EXISTS (
+             SELECT 1 FROM bookings b
+             WHERE b.slot_id = s.id AND b.has_yandex_sms = TRUE
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM assigned_vehicles v
+             WHERE v.slot_id = s.id AND v.driver_type = 'yandex'
+           )",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for (slot_id, ride_date, shift_group, dep_time, direction) in missing_slots {
+        // Создаём запись такси со статусом departed
+        let _ = sqlx::query(
+            "INSERT INTO assigned_vehicles (slot_id, driver_type, title, details, status, updated_at)
+             VALUES ($1, 'yandex', 'Яндекс Такси', 'Номер не вписан', 'departed', NOW())",
+        )
+        .bind(slot_id)
+        .execute(pool)
+        .await;
+
+        // Закрываем departed_at в журнале, если есть запись yago_taxi
+        let _ = sqlx::query(
+            "UPDATE trip_logs SET departed_at = NOW()
+             WHERE ride_date = $1 AND shift_group = $2 AND slot_time = $3 AND direction = $4
+               AND event_type = 'yago_taxi' AND departed_at IS NULL",
+        )
+        .bind(ride_date)
+        .bind(&shift_group)
+        .bind(dep_time.format("%H:%M").to_string())
+        .bind(&direction)
+        .execute(pool)
+        .await;
+
+        tracing::info!(
+            "auto-created departed yandex vehicle for slot {} (no details)",
+            slot_id
+        );
+        changed = true;
+    }
+
     if changed {
         let _ = tx.send("updated".to_string());
     }
