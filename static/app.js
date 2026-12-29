@@ -331,7 +331,7 @@ function buildShiftCard(shift) {
   rightHeader.style.gap = "6px";
   rightHeader.appendChild(el("span", "cap-badge" + (warn ? " warn" : ""), badgeText));
 
-  if (isCustom && isReceptionOrAdmin && shift.slots[0]) {
+  if (isCustom && isReceptionOrAdmin && shift.slots[0] && !isPast) {
     const delSlotBtn = el("button", "mini-btn red", "🗑 Удалить рейс");
     delSlotBtn.onclick = function () { deleteCustomSlot(shift.slots[0].id); };
     rightHeader.appendChild(delSlotBtn);
@@ -344,7 +344,7 @@ function buildShiftCard(shift) {
     const alertBox = el("div", "");
     alertBox.style.cssText = "background:rgba(245,158,11,0.16); border:1px solid var(--amber); border-radius:10px; padding:8px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px;";
     alertBox.innerHTML = `<span>🚕 <b>${req.requested_by}</b> (${req.created_at_fmt}) запросил <b>${req.cars_needed} маш. Ya.Go</b>${req.note ? ": " + req.note : ""}</span>`;
-    if (role === "reception" || role === "superadmin") {
+    if ((role === "reception" || role === "superadmin") && !isPast) {
       const okBtn = el("button", "mini-btn green", "✓ Заказано");
       okBtn.onclick = () => resolveYagoRequest(req.id);
       alertBox.appendChild(okBtn);
@@ -352,7 +352,7 @@ function buildShiftCard(shift) {
     card.appendChild(alertBox);
   });
 
-  if (role === "driver") {
+  if (role === "driver" && !isPast) {
     const driverBar = el("div", "");
     driverBar.style.marginBottom = "10px";
     const reqBtn = el("button", "mini-btn yago", "🚕 Нужна 2-я машина (Ya.Go)");
@@ -361,7 +361,7 @@ function buildShiftCard(shift) {
     card.appendChild(driverBar);
   }
 
-  if (isStaff && !warn && shift.slots.length > 1) {
+  if (isStaff && !isPast && !warn && shift.slots.length > 1) {
     const shiftBar = el("div", "admin-bar");
     shiftBar.style.marginTop = "0";
     shiftBar.style.marginBottom = "12px";
@@ -408,7 +408,10 @@ function buildShiftCard(shift) {
     const head = el("div", "slot-head");
     head.appendChild(el("span", "slot-time", slot.departure_time + " " + slot.direction));
 
-    if ((!alreadyBookedPeriod && !isClosed) || isReceptionOrAdmin) {
+    if (isPast) {
+      const pastSpan = el("span", "edit-hint", "🔒 Прошедший рейс");
+      head.appendChild(pastSpan);
+    } else if ((!alreadyBookedPeriod && !isClosed) || isReceptionOrAdmin) {
       const addBtn = el("button", "book-btn", "+ Записаться");
       addBtn.onclick = function () { bookSlot(slot.id); };
       head.appendChild(addBtn);
@@ -432,7 +435,7 @@ function buildShiftCard(shift) {
     } else {
       slot.bookings.forEach(function (b, idx) {
         const isMine = (state.employeeId && b.employee_id === state.employeeId) || (b.device_token === state.deviceToken);
-        const canEditThis = isStaff || (isMine && !isClosed);
+        const canEditThis = !isPast && (isStaff || (isMine && !isClosed));
         const li = el("li", "passenger-item" + (isMine ? " mine" : ""));
 
         const textWrap = el("span");
@@ -469,7 +472,7 @@ function buildShiftCard(shift) {
             warnNote.style.marginTop = "4px";
             textWrap.appendChild(warnNote);
 
-            if (isMine && !isStaff) {
+            if (!isPast && isMine && !isStaff) {
               const addTaxiBtn = el("button", "mini-btn yago", "+ Вписать номер такси");
               addTaxiBtn.style.marginTop = "6px";
               addTaxiBtn.onclick = function (e) {
@@ -493,13 +496,13 @@ function buildShiftCard(shift) {
         rightActions.style.alignItems = "center";
         rightActions.style.gap = "8px";
 
-        if (isReceptionOrAdmin) {
+        if (isReceptionOrAdmin && !isPast) {
           const smsBtn = el("button", "mini-btn" + (b.has_yandex_sms ? " yago" : ""), "Ya.Go");
           smsBtn.title = "Отметить получателя СМС Яндекс Такси";
           smsBtn.onclick = function () { toggleYandexSms(b.id); };
           rightActions.appendChild(smsBtn);
         }
-        if (role === "driver") {
+        if (role === "driver" && !isPast) {
           const noShowBtn = el("button", "mini-btn red", "Не пришёл");
           noShowBtn.style.marginLeft = "6px";
           noShowBtn.onclick = () => reportNoShow(b.id, b.display_text);
@@ -548,7 +551,7 @@ function buildShiftCard(shift) {
           note.style.fontSize = "12px";
           left.appendChild(note);
         }
-        if (!departed) {
+        if (!departed && !isPast) {
           const waitNote = el("div", "", "⏱ Ожидание 3 мин. после времени выезда");
           waitNote.style.color = "var(--amber)";
           waitNote.style.fontSize = "11.5px";
@@ -572,7 +575,7 @@ function buildShiftCard(shift) {
           (v.driver_type === "driver" && v.title.startsWith(state.session.name + " ·"))
         );
         const isMyYandex = v.driver_type === "yandex" && isMyYandexSmsInSlot;
-        const canMarkStatus = canManageThisVehicle || isMyYandex;
+        const canMarkStatus = !isPast && (canManageThisVehicle || isMyYandex);
 
         if (canMarkStatus) {
           if (v.driver_type === "yandex") {
@@ -605,7 +608,7 @@ function buildShiftCard(shift) {
       box.appendChild(vWrap);
     }
 
-    if (isStaff) {
+    if (isStaff && !isPast) {
       const adminBar = el("div", "admin-bar");
       if (state.session.role === "driver") {
         const alreadyMe = slot.vehicles.some(function (v) {
@@ -642,7 +645,6 @@ function buildShiftCard(shift) {
 
   return card;
 }
-
 async function bookSlot(slotId) {
   const isReceptionOrAdmin = state.session && (state.session.role === "reception" || state.session.role === "superadmin");
   let nameToBook = state.userName;
