@@ -943,6 +943,12 @@ async fn create_booking(
     }
 
     let staff_session = resolve_auth(&state, &headers).await.ok();
+    if matches!(
+        staff_session.as_ref().map(|s| s.role.as_str()),
+        Some("auditor")
+    ) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let is_reception_or_admin = matches!(
         staff_session.as_ref().map(|s| s.role.as_str()),
         Some("reception" | "superadmin")
@@ -1047,7 +1053,15 @@ async fn update_booking(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let is_staff = resolve_auth(&state, &headers).await.is_ok();
+    let staff_session = resolve_auth(&state, &headers).await.ok();
+    if matches!(
+        staff_session.as_ref().map(|s| s.role.as_str()),
+        Some("auditor")
+    ) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let is_staff = staff_session.is_some();
 
     if !is_staff {
         let slot_info: Option<(NaiveDate, String)> = sqlx::query_as(
@@ -1108,6 +1122,12 @@ async fn delete_booking(
     Json(payload): Json<DeleteBookingReq>,
 ) -> Result<StatusCode, StatusCode> {
     let staff_session = resolve_auth(&state, &headers).await.ok();
+    if matches!(
+        staff_session.as_ref().map(|s| s.role.as_str()),
+        Some("auditor")
+    ) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let is_staff = staff_session.is_some();
 
     let booking_info: Option<(String, NaiveDate, String, NaiveTime, String)> = sqlx::query_as(
@@ -1197,6 +1217,9 @@ async fn assign_vehicle(
     let mut recorded_by = "Сотрудник (Ya.Go СМС)".to_string();
 
     if let Some(ref session) = staff {
+        if session.role == "auditor" {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if session.role == "driver" && payload.driver_id != session.staff_id {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -1341,6 +1364,9 @@ async fn update_vehicle_status(
     }
 
     let staff = resolve_auth(&state, &headers).await.ok();
+    if matches!(staff.as_ref().map(|s| s.role.as_str()), Some("auditor")) {
+        return Err(StatusCode::FORBIDDEN);
+    }
 
     if staff.is_none() {
         // Не staff — можно менять статус только у Яндекс-машины, если это его Ya.Go бронь
@@ -1504,6 +1530,10 @@ async fn remove_vehicle(
 ) -> Result<StatusCode, StatusCode> {
     let session = resolve_auth(&state, &headers).await?;
 
+    if session.role == "auditor" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     let res = if session.role == "driver" {
         sqlx::query("DELETE FROM assigned_vehicles WHERE id = $1 AND title LIKE $2")
             .bind(id)
@@ -1534,6 +1564,10 @@ async fn toggle_yandex_sms(
 ) -> Result<StatusCode, StatusCode> {
     let _session = resolve_auth(&state, &headers).await?;
 
+    if _session.role == "auditor" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     sqlx::query("UPDATE bookings SET has_yandex_sms = NOT has_yandex_sms WHERE id = $1")
         .bind(id)
         .execute(&state.db)
@@ -1558,26 +1592,30 @@ async fn update_vehicle_details(
     headers: HeaderMap,
     Json(payload): Json<UpdateVehicleDetailsReq>,
 ) -> Result<StatusCode, StatusCode> {
-    if resolve_auth(&state, &headers).await.is_err() {
-        let slot_row: Option<(i32,)> = sqlx::query_as(
-            "SELECT slot_id FROM assigned_vehicles WHERE id = $1 AND driver_type = 'yandex'",
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    match resolve_auth(&state, &headers).await {
+        Ok(session) if session.role == "auditor" => return Err(StatusCode::FORBIDDEN),
+        Ok(_) => {}
+        Err(_) => {
+            let slot_row: Option<(i32,)> = sqlx::query_as(
+                "SELECT slot_id FROM assigned_vehicles WHERE id = $1 AND driver_type = 'yandex'",
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        let (slot_id,) = slot_row.ok_or(StatusCode::FORBIDDEN)?;
-        if !can_employee_manage_yandex(
-            &state.db,
-            slot_id,
-            payload.employee_id,
-            payload.employee_pin.as_deref(),
-            payload.device_token,
-        )
-        .await
-        {
-            return Err(StatusCode::UNAUTHORIZED);
+            let (slot_id,) = slot_row.ok_or(StatusCode::FORBIDDEN)?;
+            if !can_employee_manage_yandex(
+                &state.db,
+                slot_id,
+                payload.employee_id,
+                payload.employee_pin.as_deref(),
+                payload.device_token,
+            )
+            .await
+            {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
         }
     }
 
@@ -1598,6 +1636,11 @@ async fn create_yago_request(
     Json(payload): Json<CreateYagoReq>,
 ) -> Result<StatusCode, StatusCode> {
     let session = resolve_auth(&state, &headers).await?;
+
+    if session.role == "auditor" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     let cars = payload.cars_needed.unwrap_or(1).max(1);
     let note = payload.note.unwrap_or_default().trim().to_string();
 
@@ -1641,6 +1684,9 @@ async fn resolve_yago_request(
     headers: HeaderMap,
 ) -> Result<StatusCode, StatusCode> {
     let _session = resolve_auth(&state, &headers).await?;
+    if _session.role == "auditor" {
+        return Err(StatusCode::FORBIDDEN);
+    }
 
     sqlx::query("UPDATE yago_requests SET resolved = TRUE WHERE id = $1")
         .bind(id)
@@ -1658,6 +1704,10 @@ async fn report_no_show(
     Json(payload): Json<NoShowReq>,
 ) -> Result<StatusCode, StatusCode> {
     let session = resolve_auth(&state, &headers).await?;
+
+    if session.role == "auditor" {
+        return Err(StatusCode::FORBIDDEN);
+    }
 
     let info: Option<(String, NaiveDate, String, NaiveTime, String)> = sqlx::query_as(
         "SELECT b.display_text, s.ride_date, s.shift_group, s.departure_time, s.direction
@@ -1731,7 +1781,10 @@ async fn list_logs(
     Query(q): Query<LogFilterQuery>,
 ) -> Result<Json<LogsResponse>, StatusCode> {
     let session = resolve_auth(&state, &headers).await?;
-    if session.role != "superadmin" && session.role != "reception" {
+    if !matches!(
+        session.role.as_str(),
+        "superadmin" | "reception" | "auditor"
+    ) {
         return Err(StatusCode::FORBIDDEN);
     }
 
@@ -1770,7 +1823,10 @@ async fn export_logs_csv(
     Query(q): Query<LogFilterQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let session = resolve_auth(&state, &headers).await?;
-    if session.role != "superadmin" && session.role != "reception" {
+    if !matches!(
+        session.role.as_str(),
+        "superadmin" | "reception" | "auditor"
+    ) {
         return Err(StatusCode::FORBIDDEN);
     }
 

@@ -78,6 +78,9 @@ async function init() {
   if (state.userName && state.employeePin) {
     initWebPush();
   }
+  if (state.session && state.session.role === "auditor") {
+    openLogsModal();
+  }
 }
 
 function updateStickyOffset() {
@@ -123,14 +126,22 @@ function updateHeaderUI() {
   const drawerRoleLabel = document.getElementById("drawerRoleLabel");
   const role = state.session ? state.session.role : "";
   const isAdminOrRec = role === "reception" || role === "superadmin";
+  const hasDrawer = isAdminOrRec || role === "auditor";
+
+  document.querySelectorAll(".drawer-admin-only").forEach(function (item) {
+    item.style.display = isAdminOrRec ? "" : "none";
+  });
 
   if (state.session) {
     adminBtn.classList.add("active-admin");
     adminBtn.textContent = "🔑 " + state.session.name + " (Выйти)";
-    if (drawerBtn) drawerBtn.style.display = isAdminOrRec ? "inline-block" : "none";
+    if (drawerBtn) drawerBtn.style.display = hasDrawer ? "inline-block" : "none";
     if (drawerStaffBtn) drawerStaffBtn.style.display = role === "superadmin" ? "flex" : "none";
     if (drawerRoleLabel) {
-      drawerRoleLabel.textContent = state.session.name + " · " + (role === "superadmin" ? "Суперадмин" : "Ресепшен");
+      const roleTitle = role === "superadmin" ? "Суперадмин"
+        : role === "auditor" ? "Аудитор (Журнал)"
+          : "Ресепшен";
+      drawerRoleLabel.textContent = state.session.name + " · " + roleTitle;
     }
   } else {
     adminBtn.classList.remove("active-admin");
@@ -142,6 +153,7 @@ function updateHeaderUI() {
   updateStickyOffset();
   syncAdminDateInput();
 }
+
 
 function syncAdminDateInput() {
   const inp = document.getElementById("adminDateInput");
@@ -299,9 +311,10 @@ async function loadSchedule() {
 }
 
 function buildShiftCard(shift) {
-  const isStaff = Boolean(state.session);
   const role = state.session ? state.session.role : "";
-  const isReceptionOrAdmin = isStaff && (state.session.role === "reception" || state.session.role === "superadmin");
+  const isAuditor = role === "auditor";
+  const isStaff = Boolean(state.session) && !isAuditor;
+  const isReceptionOrAdmin = isStaff && (role === "reception" || role === "superadmin");
   const lockInfo = getShiftLockInfo(shift.shift_group);
   const isClosed = lockInfo.closed;
   const alreadyBookedPeriod = shift.period === "morning"
@@ -411,6 +424,8 @@ function buildShiftCard(shift) {
     if (isPast) {
       const pastSpan = el("span", "edit-hint", "🔒 Прошедший рейс");
       head.appendChild(pastSpan);
+    } else if (isAuditor) {
+      // В режиме аудитора запись и правки полностью отключены
     } else if ((!alreadyBookedPeriod && !isClosed) || isReceptionOrAdmin) {
       const addBtn = el("button", "book-btn", "+ Записаться");
       addBtn.onclick = function () { bookSlot(slot.id); };
@@ -435,7 +450,7 @@ function buildShiftCard(shift) {
     } else {
       slot.bookings.forEach(function (b, idx) {
         const isMine = (state.employeeId && b.employee_id === state.employeeId) || (b.device_token === state.deviceToken);
-        const canEditThis = !isPast && (isStaff || (isMine && !isClosed));
+        const canEditThis = !isPast && !isAuditor && (isStaff || (isMine && !isClosed));
         const li = el("li", "passenger-item" + (isMine ? " mine" : ""));
 
         const textWrap = el("span");
@@ -876,6 +891,9 @@ async function verifyPin() {
     updateHeaderUI();
     loadSchedule();
     syncAdminDateInput();
+    if (state.session.role === "auditor") {
+      openLogsModal();
+    }
   } else {
     alert("Неверный PIN-код");
   }
@@ -929,7 +947,7 @@ async function loadStaffList() {
   list.forEach(function (item) {
     const row = el("div", "staff-row");
     const info = el("div");
-    const roleIcon = item.role === "driver" ? "🚗" : "🛎";
+    const roleIcon = item.role === "driver" ? "🚗" : item.role === "auditor" ? "📊" : "🛎";
     const carText = item.car_model ? " · " + item.car_model + " " + item.plate_number : "";
     info.appendChild(el("b", "", roleIcon + " " + item.name + carText));
     const pinSub = el("div", "", "PIN: " + item.pin_code);

@@ -58,7 +58,7 @@
     <div>Журнал поездок<small>Рейсы, Ya.Go, штрафы и Excel</small></div>
   </button>
 
-  <div class="drawer-item" style="cursor:default;">
+  <div class="drawer-item drawer-admin-only" style="cursor:default;">
     <span style="font-size:20px;">📅</span>
     <div style="width:100%;">
       Дата расписания
@@ -70,22 +70,22 @@
     </div>
   </div>
 
-  <button class="drawer-item" onclick="closeAdminDrawer(); openEmployeesModal();">
+  <button class="drawer-item drawer-admin-only" onclick="closeAdminDrawer(); openEmployeesModal();">
     <span style="font-size:20px;">👥</span>
     <div>Сотрудники (PIN)<small>Список и сброс PIN-кодов</small></div>
   </button>
 
-  <button class="drawer-item" onclick="closeAdminDrawer(); openCustomSlotModal();">
+  <button class="drawer-item drawer-admin-only" onclick="closeAdminDrawer(); openCustomSlotModal();">
     <span style="font-size:20px;">⭐</span>
     <div>Доп. рейс<small>Создать разовый выезд / такси</small></div>
   </button>
 
-  <button class="drawer-item" onclick="closeAdminDrawer(); openManualBookModal();">
+  <button class="drawer-item drawer-admin-only" onclick="closeAdminDrawer(); openManualBookModal();">
     <span style="font-size:20px;">➕</span>
     <div>Вписать сотрудника<small>Запись на любой рейс вручную</small></div>
   </button>
 
-  <button id="drawerStaffBtn" class="drawer-item" style="display:none" onclick="closeAdminDrawer(); openStaffModal();">
+  <button id="drawerStaffBtn" class="drawer-item drawer-admin-only" style="display:none" onclick="closeAdminDrawer(); openStaffModal();">
     <span style="font-size:20px;">⚙</span>
     <div>Водители и ресепшен<small>Управление персоналом и авто</small></div>
   </button>
@@ -151,6 +151,7 @@
     <select id="staffRoleSelect" onchange="toggleCarFields()">
       <option value="driver">🚗 Водитель</option>
       <option value="reception">🛎 Ресепшен</option>
+      <option value="auditor">📊 Аудитор</option>
     </select>
     <input id="staffNameInput" type="text" placeholder="Имя (например: Михаил или Мария)" />
     <div id="carFields">
