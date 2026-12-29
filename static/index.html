@@ -58,6 +58,18 @@
     <div>Журнал поездок<small>Рейсы, Ya.Go, штрафы и Excel</small></div>
   </button>
 
+  <div class="drawer-item" style="cursor:default;">
+    <span style="font-size:20px;">📅</span>
+    <div style="width:100%;">
+      Дата расписания
+      <input id="adminDateInput" type="date"
+             style="margin-top:6px; width:100%; padding:6px 8px; border-radius:8px;
+                    border:1px solid var(--border); background:var(--bg); color:var(--text);"
+             onchange="selectAdminDate(this.value)" />
+      <small>Показать расписание за выбранный день</small>
+    </div>
+  </div>
+
   <button class="drawer-item" onclick="closeAdminDrawer(); openEmployeesModal();">
     <span style="font-size:20px;">👥</span>
     <div>Сотрудники (PIN)<small>Список и сброс PIN-кодов</small></div>

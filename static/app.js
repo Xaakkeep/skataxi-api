@@ -112,6 +112,7 @@ async function restoreSession(pin) {
       localStorage.removeItem("shuttle_admin_pin");
     }
   } catch (_) { }
+  syncAdminDateInput();
 }
 
 function updateHeaderUI() {
@@ -139,6 +140,12 @@ function updateHeaderUI() {
     closeAdminDrawer();
   }
   updateStickyOffset();
+  syncAdminDateInput();
+}
+
+function syncAdminDateInput() {
+  const inp = document.getElementById("adminDateInput");
+  if (inp) inp.value = state.selectedDate;
 }
 
 function openAdminDrawer() {
@@ -186,16 +193,24 @@ function getShiftLockInfo(shiftGroup) {
   return { closed: false, reason: "" };
 }
 
+function selectAdminDate(iso) {
+  if (!iso) return;
+  state.selectedDate = iso;
+  renderDateBar();
+  loadSchedule();
+  closeAdminDrawer();
+}
+
 function renderDateBar() {
   const bar = document.getElementById("dateBar");
   bar.innerHTML = "";
+
+  const isStaff = Boolean(state.session);
+  const today = new Date();
+  const todayIso = formatLocalDate(today);
   const days = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-  for (let i = 0; i < 6; i++) {
-    const d = new Date();
-    d.setDate(d.getDate() + i);
-    const iso = formatLocalDate(d);
-    const ddmm = String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0");
-    const label = i === 0 ? "Сегодня " + ddmm : i === 1 ? "Завтра " + ddmm : days[d.getDay()] + " " + ddmm;
+
+  const addChip = (iso, label) => {
     const btn = el("button", "date-chip" + (iso === state.selectedDate ? " active" : ""), label);
     btn.onclick = function () {
       state.selectedDate = iso;
@@ -203,6 +218,35 @@ function renderDateBar() {
       loadSchedule();
     };
     bar.appendChild(btn);
+    syncAdminDateInput();
+  };
+
+  if (!isStaff) {
+    // Обычный сотрудник — только вперёд: сегодня … +5
+    for (let i = 0; i < 6; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const iso = formatLocalDate(d);
+      const ddmm = String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0");
+      const label = i === 0 ? "Сегодня " + ddmm : i === 1 ? "Завтра " + ddmm : days[d.getDay()] + " " + ddmm;
+      addChip(iso, label);
+    }
+  } else {
+    // Staff — сегодня … +5, плюс, если выбранная дата вне этого диапазона, показываем её отдельным чипом
+    const inRange = [];
+    for (let i = 0; i < 6; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const iso = formatLocalDate(d);
+      inRange.push(iso);
+      const ddmm = String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0");
+      const label = i === 0 ? "Сегодня " + ddmm : i === 1 ? "Завтра " + ddmm : days[d.getDay()] + " " + ddmm;
+      addChip(iso, label);
+    }
+    if (!inRange.includes(state.selectedDate)) {
+      const [y, m, day] = state.selectedDate.split("-");
+      addChip(state.selectedDate, `${day}.${m}.${y}`);
+    }
   }
 }
 
@@ -263,6 +307,9 @@ function buildShiftCard(shift) {
   const alreadyBookedPeriod = shift.period === "morning"
     ? state.hasMorningBooking
     : state.hasEveningBooking;
+
+  const todayStr = formatLocalDate(new Date());
+  const isPast = state.selectedDate < todayStr;
 
   const card = el("div", "shift-card");
   const warn = shift.needs_extra_car;
@@ -826,6 +873,7 @@ async function verifyPin() {
     closeModal("pinModal");
     updateHeaderUI();
     loadSchedule();
+    syncAdminDateInput();
   } else {
     alert("Неверный PIN-код");
   }
