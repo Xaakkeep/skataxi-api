@@ -274,6 +274,17 @@ async fn main() {
         fcm: fcm::FcmSender::from_env(),
     });
 
+    let auto_pool = state.db.clone();
+    let auto_tx = state.tx.clone();
+    let auto_fcm = state.fcm.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            auto_depart_yandex(&auto_pool, &auto_tx, &auto_fcm).await;
+        }
+    });
+
     let app = Router::new()
         .route("/api/health", get(|| async { "OK" }))
         .route(
@@ -347,7 +358,6 @@ async fn main() {
                 }))
             }),
         )
-        
         .route("/ws", get(ws_handler))
         .fallback_service(ServeDir::new("static"))
         .layer(CorsLayer::permissive())
@@ -2120,4 +2130,86 @@ async fn push_subscribe(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(StatusCode::OK)
+}
+
+async fn auto_depart_yandex(
+    pool: &PgPool,
+    tx: &broadcast::Sender<String>,
+    fcm: &Arc<fcm::FcmSender>,
+) {
+    // Все Яндекс-машины, которые ещё не уехали, но время выезда слота уже прошло > 5 минут по Москве
+    let rows: Vec<(i32, i32, String)> = sqlx::query_as(
+        "SELECT v.id, v.slot_id, v.title
+         FROM assigned_vehicles v
+         JOIN slots s ON v.slot_id = s.id
+         WHERE v.driver_type = 'yandex'
+           AND v.status <> 'departed'
+           AND (s.ride_date + s.departure_time) < (NOW() AT TIME ZONE 'Europe/Moscow') - INTERVAL '5 minutes'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    if rows.is_empty() {
+        return;
+    }
+
+    let mut changed = false;
+
+    for (veh_id, slot_id, title) in rows {
+        // Обновляем только если еще не departed
+        let res = sqlx::query(
+            "UPDATE assigned_vehicles
+             SET status = 'departed', updated_at = NOW()
+             WHERE id = $1 AND status <> 'departed'",
+        )
+        .bind(veh_id)
+        .execute(pool)
+        .await;
+
+        let ok = res.map(|r| r.rows_affected() > 0).unwrap_or(false);
+        if !ok {
+            continue;
+        }
+        changed = true;
+
+        // Закрываем departed_at в журнале (как при ручном «Уехал» для Яндекса)
+        if let Ok(Some((ride_date, shift_group, dep_time, direction))) =
+            sqlx::query_as::<_, (NaiveDate, String, NaiveTime, String)>(
+                "SELECT ride_date, shift_group, departure_time, direction FROM slots WHERE id = $1",
+            )
+            .bind(slot_id)
+            .fetch_optional(pool)
+            .await
+        {
+            let _ = sqlx::query(
+                "UPDATE trip_logs SET departed_at = NOW()
+                 WHERE ride_date = $1 AND shift_group = $2 AND slot_time = $3 AND direction = $4
+                   AND event_type = 'yago_taxi' AND departed_at IS NULL",
+            )
+            .bind(ride_date)
+            .bind(&shift_group)
+            .bind(dep_time.format("%H:%M").to_string())
+            .bind(&direction)
+            .execute(pool)
+            .await;
+        }
+
+        // Отправляем push пассажирам
+        let fcm_clone = fcm.clone();
+        let db_clone = pool.clone();
+        let push_title = "🏁 Машина отправилась";
+        let push_body = title.clone();
+        tokio::spawn(async move {
+            fcm_clone
+                .notify_slot_passengers(&db_clone, slot_id, push_title, &push_body)
+                .await;
+        });
+
+        tracing::info!("auto-departed yandex vehicle {} in slot {}", veh_id, slot_id);
+    }
+
+    if changed {
+        let _ = tx.send("updated".to_string());
+    }
 }
