@@ -2177,7 +2177,8 @@ async fn auto_depart_yandex(
     tx: &broadcast::Sender<String>,
     fcm: &Arc<fcm::FcmSender>,
 ) {
-    // Все Яндекс-машины, которые ещё не уехали, но время выезда слота уже прошло > 5 минут по Москве
+    // 1. Уже существующие Яндекс-машины, которые ещё не уехали,
+    //    а время выезда слота прошло > 5 минут по Москве
     let rows: Vec<(i32, i32, String)> = sqlx::query_as(
         "SELECT v.id, v.slot_id, v.title
          FROM assigned_vehicles v
@@ -2190,18 +2191,16 @@ async fn auto_depart_yandex(
     .await
     .unwrap_or_default();
 
-    if rows.is_empty() {
-        return;
-    }
-
     let mut changed = false;
 
     for (veh_id, slot_id, title) in rows {
-        // Обновляем только если еще не departed
+        // updated_at = время выезда слота + 5 минут (а не NOW())
         let res = sqlx::query(
-            "UPDATE assigned_vehicles
-             SET status = 'departed', updated_at = NOW()
-             WHERE id = $1 AND status <> 'departed'",
+            "UPDATE assigned_vehicles v
+             SET status = 'departed',
+                 updated_at = (SELECT s.ride_date + s.departure_time + INTERVAL '5 minutes'
+                               FROM slots s WHERE s.id = v.slot_id)
+             WHERE v.id = $1 AND v.status <> 'departed'",
         )
         .bind(veh_id)
         .execute(pool)
@@ -2213,7 +2212,7 @@ async fn auto_depart_yandex(
         }
         changed = true;
 
-        // Закрываем departed_at в журнале (как при ручном «Уехал» для Яндекса)
+        // Закрываем departed_at в журнале: ride_date + slot_time + 5 минут
         if let Ok(Some((ride_date, shift_group, dep_time, direction))) =
             sqlx::query_as::<_, (NaiveDate, String, NaiveTime, String)>(
                 "SELECT ride_date, shift_group, departure_time, direction FROM slots WHERE id = $1",
@@ -2222,11 +2221,14 @@ async fn auto_depart_yandex(
             .fetch_optional(pool)
             .await
         {
+            let departed_dt = ride_date.and_time(dep_time) + Duration::minutes(5);
+
             let _ = sqlx::query(
-                "UPDATE trip_logs SET departed_at = NOW()
-                 WHERE ride_date = $1 AND shift_group = $2 AND slot_time = $3 AND direction = $4
+                "UPDATE trip_logs SET departed_at = $1
+                 WHERE ride_date = $2 AND shift_group = $3 AND slot_time = $4 AND direction = $5
                    AND event_type = 'yago_taxi' AND departed_at IS NULL",
             )
+            .bind(departed_dt)
             .bind(ride_date)
             .bind(&shift_group)
             .bind(dep_time.format("%H:%M").to_string())
@@ -2235,7 +2237,7 @@ async fn auto_depart_yandex(
             .await;
         }
 
-        // Отправляем push пассажирам
+        // Push пассажирам
         let fcm_clone = fcm.clone();
         let db_clone = pool.clone();
         let push_title = "🏁 Машина отправилась";
@@ -2253,8 +2255,8 @@ async fn auto_depart_yandex(
         );
     }
 
-    // Случаи, когда Ya.Go СМС отмечен, но номер такси так и не вписан
-    // (нет assigned_vehicles с driver_type = 'yandex'), а выезд уже прошёл > 5 минут
+    // 2. Случаи, когда Ya.Go СМС отмечен, но номер такси так и не вписан
+    //    (нет assigned_vehicles с driver_type = 'yandex'), а выезд прошёл > 5 минут
     let missing_slots: Vec<(i32, NaiveDate, String, NaiveTime, String)> = sqlx::query_as(
         "SELECT s.id, s.ride_date, s.shift_group, s.departure_time, s.direction
          FROM slots s
@@ -2273,21 +2275,26 @@ async fn auto_depart_yandex(
     .unwrap_or_default();
 
     for (slot_id, ride_date, shift_group, dep_time, direction) in missing_slots {
-        // Создаём запись такси со статусом departed
+        // Создаём запись такси со статусом departed, updated_at = выезд + 5 мин
         let _ = sqlx::query(
             "INSERT INTO assigned_vehicles (slot_id, driver_type, title, details, status, updated_at)
-             VALUES ($1, 'yandex', 'Яндекс Такси', 'Номер не вписан', 'departed', NOW())",
+             VALUES ($1, 'yandex', 'Яндекс Такси', 'Номер не вписан', 'departed',
+                     (SELECT ride_date + departure_time + INTERVAL '5 minutes'
+                      FROM slots WHERE id = $1))",
         )
         .bind(slot_id)
         .execute(pool)
         .await;
 
-        // Закрываем departed_at в журнале, если есть запись yago_taxi
+        // Закрываем departed_at в журнале: ride_date + slot_time + 5 минут
+        let departed_dt = ride_date.and_time(dep_time) + Duration::minutes(5);
+
         let _ = sqlx::query(
-            "UPDATE trip_logs SET departed_at = NOW()
-             WHERE ride_date = $1 AND shift_group = $2 AND slot_time = $3 AND direction = $4
+            "UPDATE trip_logs SET departed_at = $1
+             WHERE ride_date = $2 AND shift_group = $3 AND slot_time = $4 AND direction = $5
                AND event_type = 'yago_taxi' AND departed_at IS NULL",
         )
+        .bind(departed_dt)
         .bind(ride_date)
         .bind(&shift_group)
         .bind(dep_time.format("%H:%M").to_string())
