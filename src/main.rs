@@ -313,6 +313,10 @@ async fn main() {
             post(toggle_yandex_sms),
         )
         .route(
+            "/api/driver/yago-request/:id",
+            axum::routing::delete(delete_yago_request),
+        )
+        .route(
             "/api/admin/vehicles/:id/details",
             patch(update_vehicle_details),
         )
@@ -1696,6 +1700,39 @@ async fn resolve_yago_request(
 
     let _ = state.tx.send("updated".to_string());
     Ok(StatusCode::OK)
+}
+
+async fn delete_yago_request(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i32>,
+    headers: HeaderMap,
+) -> Result<StatusCode, StatusCode> {
+    let session = resolve_auth(&state, &headers).await?;
+
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT requested_by FROM yago_requests WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let (requested_by,) = row.ok_or(StatusCode::NOT_FOUND)?;
+
+    let allowed = session.role == "superadmin"
+        || (session.role == "driver" && requested_by == session.name);
+
+    if !allowed {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    sqlx::query("DELETE FROM yago_requests WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let _ = state.tx.send("updated".to_string());
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn report_no_show(

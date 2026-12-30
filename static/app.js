@@ -357,10 +357,32 @@ function buildShiftCard(shift) {
     const alertBox = el("div", "");
     alertBox.style.cssText = "background:rgba(245,158,11,0.16); border:1px solid var(--amber); border-radius:10px; padding:8px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px;";
     alertBox.innerHTML = `<span>🚕 <b>${req.requested_by}</b> (${req.created_at_fmt}) запросил <b>${req.cars_needed} маш. Ya.Go</b>${req.note ? ": " + req.note : ""}</span>`;
-    if ((role === "reception" || role === "superadmin") && !isPast) {
-      const okBtn = el("button", "mini-btn green", "✓ Заказано");
-      okBtn.onclick = () => resolveYagoRequest(req.id);
-      alertBox.appendChild(okBtn);
+        if (!isPast) {
+      const btnWrap = el("div");
+      btnWrap.style.display = "flex";
+      btnWrap.style.gap = "6px";
+      btnWrap.style.alignItems = "center";
+
+      if (role === "reception" || role === "superadmin") {
+        const okBtn = el("button", "mini-btn green", "✓ Заказано");
+        okBtn.onclick = () => resolveYagoRequest(req.id);
+        btnWrap.appendChild(okBtn);
+      }
+
+      const canDelete =
+        role === "superadmin" ||
+        (role === "driver" && state.session && req.requested_by === state.session.name);
+
+      if (canDelete) {
+        const delBtn = el("button", "mini-btn red", "✕");
+        delBtn.title = "Удалить запрос";
+        delBtn.onclick = () => deleteYagoRequest(req.id);
+        btnWrap.appendChild(delBtn);
+      }
+
+      if (btnWrap.children.length > 0) {
+        alertBox.appendChild(btnWrap);
+      }
     }
     card.appendChild(alertBox);
   });
@@ -1360,6 +1382,21 @@ async function resolveYagoRequest(id) {
     headers: authHeaders()
   });
   await loadSchedule();
+}
+
+async function deleteYagoRequest(id) {
+  if (!confirm("Удалить запрос на 2-ю машину Ya.Go?")) return;
+  const res = await fetch("/api/driver/yago-request/" + id, {
+    method: "DELETE",
+    headers: authHeaders()
+  });
+  if (res.ok) {
+    await loadSchedule();
+  } else if (res.status === 403) {
+    alert("Удалять можно только свой запрос");
+  } else {
+    alert("Не удалось удалить запрос: HTTP " + res.status);
+  }
 }
 
 async function reportNoShow(bookingId, empName) {
